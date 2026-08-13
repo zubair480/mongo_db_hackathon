@@ -140,6 +140,10 @@ def main():
     print(f"      RECOVERED: {top['fault_code']} {top['fault_name']} "
           f"by {top['engineer']} (confidence {top['confidence']})")
 
+    # demo hygiene: beat 4's query wrote a gap (for a fault we actually have).
+    # Remove it so rehearsals don't accumulate junk in the operator_query queue.
+    db.knowledge_gaps.delete_many({"query_text": QUERY})
+
     print(f"\n{LINE}\nDEMO COMPLETE -- retrieval, guided execution, kill-resume, "
           f"and ablation all ran on live Atlas.\n{LINE}\n")
 
