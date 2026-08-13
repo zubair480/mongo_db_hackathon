@@ -33,3 +33,21 @@ teammates.
 Embeddings use Fireworks (nomic-embed-text-v1.5, OpenAI-compatible) via
 FIREWORKS_API_KEY. No key? They fall back to a deterministic offline vector so the
 demo still runs with just an Atlas URI (semantic quality is reduced).
+
+## API (canonical — see `contract.py` or GET /contract)
+
+| Endpoint | Purpose |
+| -------- | ------- |
+| `POST /retrieve` | Hybrid keyword+vector retrieval → procedure or `gap_created` |
+| `POST /session/start` · `POST /session/step` · `GET /session/{id}` | One-step-at-a-time execution, resume-safe |
+| `GET /coverage` | captured/total + by_station + gaps (operator_query first) |
+| `GET /stations` · `GET /health` | basics |
+| `POST /interview/next_question` · `POST /interview/answer` | STUBS (Roshni owns the agent) |
+| `POST /procedures` | Validator writeback (async); marks fault captured, resolves gaps |
+| `WS /stream` | events: `procedure_captured`, `coverage_changed`, `gap_created`, `fix_confirmed` |
+| `POST /demo/wipe` · `POST /demo/restore` | Ablation demo — remove/restore Ray's knowledge (<0.5s each) |
+
+**Gap loop:** a `/retrieve` below the confidence threshold writes a `knowledge_gap`
+with `origin="operator_query"` + the query text, emits `gap_created`, and surfaces
+first in `/coverage` — so the interview agent can say "someone asked this and I
+couldn't answer."

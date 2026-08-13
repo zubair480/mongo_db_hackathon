@@ -1,139 +1,108 @@
 """
-contract.py — THE API CONTRACT for Successor.
+contract.py — THE canonical API contract for Successor.
 
-This is the single source of truth the UI + interview teammates code against.
-Every FastAPI route in app.py imports its request/response models from here.
+Frozen shapes the whole team codes against. Request bodies are validated by these
+Pydantic models; responses are documented here and returned as dicts by app.py.
 
-NOTE: The original prompt referenced "[paste the contract block]" but the block
-was never pasted. This contract is designed to match the four core components:
-  1. schema/indexes   -> (infra, no endpoint)
-  2. seed             -> read endpoints for stations / fault taxonomy / coverage
-  3. hybrid retrieval -> POST /retrieve
-  4. procedure graph  -> POST /session/start, POST /session/step, GET /session/{id}
+  POST /retrieve        {station_id, query_text, board_rev}
+      -> {procedure_id, steps[], confidence, source_engineer, success_rate,
+          match_debug{keyword_hits, vector_score, rerank_score}}
+      or {gap_created, gap_id, fault_class_guess}
 
-If your real contract differs, change ONLY this file + the route glue in app.py.
-The retrieval + graph cores do not depend on these shapes.
+  POST /session/start   {procedure_id, station_id, operator_id} -> {thread_id, first_step}
+  POST /session/step    {thread_id, step_index, worked} -> {next_step, branch_taken, done}
+  GET  /session/{id}    -> full checkpoint state
+
+  GET  /coverage        -> {captured, total, by_station{}, gaps[{fault_class, priority, origin}]}
+  GET  /stations
+  GET  /health
+
+  POST /interview/next_question {session_id}
+      -> {question, target_fault_class, is_followup, coverage_now}
+  POST /interview/answer        {session_id, answer_text}
+      -> {needs_followup, followup_question, captured: "pending"|true|false}
+  POST /procedures      (validator writes back async)
+  WS   /stream          events: procedure_captured, coverage_changed, gap_created, fix_confirmed
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
 
-# --------------------------------------------------------------------------- #
-# Shared primitives
-# --------------------------------------------------------------------------- #
 class ProcedureStep(BaseModel):
     index: int
     instruction: str
     decision_criteria: Optional[str] = None
-    # If this step fails, jump to this step index on the alternate path.
     on_fail_goto: Optional[int] = None
 
 
-class ProcedureSummary(BaseModel):
-    procedure_id: str
-    fault_code: str
-    fault_name: str
-    station_name: str
-    equipment_model: str
-    engineer: str
-    success_rate: float = Field(..., ge=0.0, le=1.0)
-    attempts: int
-
-
-# --------------------------------------------------------------------------- #
-# 3. Hybrid retrieval  ->  POST /retrieve
-# --------------------------------------------------------------------------- #
+# ---- POST /retrieve -------------------------------------------------------- #
 class RetrieveRequest(BaseModel):
-    symptom: str = Field(..., description="Free-text symptom description from the operator.")
-    fault_code: Optional[str] = None
-    equipment_model: Optional[str] = None
-    component_names: list[str] = Field(default_factory=list)
+    query_text: str = Field(..., description="Operator's free-text symptom description.")
     station_id: Optional[str] = None
     board_rev: Optional[str] = None
     top_k: int = 5
 
 
 class MatchDebug(BaseModel):
-    """Shows which retrieval path contributed what to the final rank."""
-    text_rank: Optional[int] = None
-    text_score: Optional[float] = None
-    vector_rank: Optional[int] = None
+    keyword_hits: int
     vector_score: Optional[float] = None
     rerank_score: float
-    success_rate: float
-    recency_decay: float
-    final_score: float
+    # extra signals surfaced for the stage demo / debugging
+    text_score: Optional[float] = None
+    recency_decay: Optional[float] = None
+    final_score: Optional[float] = None
 
 
-class RetrieveMatch(BaseModel):
-    procedure_id: str
-    fault_code: str
-    fault_name: str
-    station_name: str
-    equipment_model: str
-    engineer: str
-    symptom: str
-    match_debug: MatchDebug
+# Success response: procedure + provenance + match_debug.
+# Gap response:     {gap_created: true, gap_id, fault_class_guess}.
+# app.py returns one or the other as a dict.
 
 
-class RetrieveResponse(BaseModel):
-    query: str
-    matches: list[RetrieveMatch] = Field(default_factory=list)
-    # Set when the best match is below threshold -> coverage gap recorded.
-    gap_created: bool = False
-    gap_id: Optional[str] = None
-    threshold: float
-
-
-# --------------------------------------------------------------------------- #
-# 4. Procedure execution graph  ->  /session/*
-# --------------------------------------------------------------------------- #
+# ---- /session/* ------------------------------------------------------------ #
 class SessionStartRequest(BaseModel):
     procedure_id: str
-    thread_id: Optional[str] = Field(
-        default=None,
-        description="Repair-session id. Omit to have the server mint one.",
-    )
-    operator: Optional[str] = None
+    station_id: Optional[str] = None
+    operator_id: Optional[str] = None
+    thread_id: Optional[str] = Field(default=None, description="Omit to mint one.")
 
 
 class SessionStepRequest(BaseModel):
     thread_id: str
-    worked: bool = Field(..., description="Did the operator report the last step worked?")
+    step_index: Optional[int] = Field(default=None, description="Step the operator is answering for.")
+    worked: bool
 
 
-class SessionState(BaseModel):
-    thread_id: str
-    procedure_id: str
-    fault_name: str
-    status: Literal["in_progress", "resolved", "failed", "exhausted"]
-    current_step: Optional[ProcedureStep] = None
-    step_number: int
-    total_steps: int
-    on_alternate_path: bool = False
-    history: list[dict[str, Any]] = Field(default_factory=list)
-
-
-# --------------------------------------------------------------------------- #
-# 2. Seed-backed read models
-# --------------------------------------------------------------------------- #
+# ---- read models ----------------------------------------------------------- #
 class Station(BaseModel):
     station_id: str
     name: str
     equipment_model: str
 
 
-class CoverageReport(BaseModel):
-    total_fault_classes: int
-    captured: int
-    uncaptured: int
-    coverage_pct: float
-    captured_engineer: str
-    gaps: list[dict[str, Any]] = Field(default_factory=list)
+# ---- interview (Roshni) ---------------------------------------------------- #
+class InterviewNextRequest(BaseModel):
+    session_id: str
+
+
+class InterviewAnswerRequest(BaseModel):
+    session_id: str
+    answer_text: str
+
+
+# ---- POST /procedures (validator writeback) -------------------------------- #
+class ProcedureIn(BaseModel):
+    fault_code: str
+    fault_name: Optional[str] = None
+    station_id: Optional[str] = None
+    engineer: str = "Ray Delgado"
+    symptom: str
+    steps: list[ProcedureStep] = Field(default_factory=list)
+    decision_criteria: Optional[str] = None
+    failure_branch: Optional[str] = None
 
 
 class HealthResponse(BaseModel):
@@ -142,16 +111,16 @@ class HealthResponse(BaseModel):
     collections: dict[str, int]
 
 
-# --------------------------------------------------------------------------- #
-# Human-readable contract summary (handy for the UI teammate)
-# --------------------------------------------------------------------------- #
 CONTRACT = {
-    "POST /retrieve": "RetrieveRequest -> RetrieveResponse (hybrid search + gap detection)",
-    "POST /session/start": "SessionStartRequest -> SessionState (first step only)",
-    "POST /session/step": "SessionStepRequest -> SessionState (advances ONE step)",
-    "GET  /session/{thread_id}": "-> SessionState (resume-safe, survives process kill)",
-    "GET  /stations": "-> list[Station]",
-    "GET  /coverage": "-> CoverageReport (captured vs gaps)",
+    "POST /retrieve": "RetrieveRequest -> hit{procedure_id,steps,confidence,source_engineer,success_rate,match_debug} | gap{gap_created,gap_id,fault_class_guess}",
+    "POST /session/start": "SessionStartRequest -> {thread_id, first_step}",
+    "POST /session/step": "SessionStepRequest -> {next_step, branch_taken, done}",
+    "GET  /session/{id}": "-> full checkpoint state",
+    "GET  /coverage": "-> {captured,total,by_station,gaps[{fault_class,priority,origin}]}",
+    "GET  /stations": "-> [Station]",
     "GET  /health": "-> HealthResponse",
-    "POST /interview/*": "STUB — owned by interview teammate",
+    "POST /interview/next_question": "{session_id} -> {question,target_fault_class,is_followup,coverage_now}",
+    "POST /interview/answer": "{session_id,answer_text} -> {needs_followup,followup_question,captured}",
+    "POST /procedures": "ProcedureIn -> {status,procedure_id} (validator writeback async)",
+    "WS   /stream": "events: procedure_captured, coverage_changed, gap_created, fix_confirmed",
 }

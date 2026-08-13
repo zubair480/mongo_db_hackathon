@@ -47,10 +47,14 @@ _RRF_MAX = 2.0 / (RRF_K + 1)
 # --------------------------------------------------------------------------- #
 def _text_search(db, req) -> list[dict]:
     should = []
-    # symptom always contributes as free text
+    # free-text query hits every searchable field (canonical /retrieve only sends
+    # query_text, so it must reach equipment/component/code too, typo-tolerant)
     if req.get("symptom"):
-        should.append({"text": {"query": req["symptom"], "path": ["symptom", "fault_name"],
-                                 "fuzzy": {"maxEdits": 2}}})
+        should.append({"text": {
+            "query": req["symptom"],
+            "path": ["symptom", "fault_name", "equipment_model",
+                     "component_names", "fault_code", "board_rev"],
+            "fuzzy": {"maxEdits": 2}}})
     if req.get("fault_code"):
         should.append({"text": {"query": req["fault_code"], "path": "fault_code",
                                  "fuzzy": {"maxEdits": 1}, "score": {"boost": {"value": 3}}}})
@@ -248,24 +252,39 @@ def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
     matches.sort(key=lambda m: m["match_debug"]["final_score"], reverse=True)
     matches = matches[:top_k]
 
+    # Nearest guess (best procedure even if it didn't clear the bar) — useful both
+    # to the caller and as the fault_class_guess stored on a gap.
+    guess = None
+    if matches:
+        guess = {"fault_code": matches[0]["fault_code"],
+                 "fault_name": matches[0]["fault_name"],
+                 "confidence": matches[0]["confidence"]}
+
     # Gap decision uses ABSOLUTE confidence of the best hit, not fused rank.
     top_conf = matches[0]["confidence"] if matches else 0.0
     gap_created, gap_id = False, None
     if top_conf < GAP_THRESHOLD:
         gap_created = True
-        gap_id = _record_gap(db, req, top_conf)
+        gap_id = _record_gap(db, req, top_conf, guess)
 
     return {
         "query": symptom,
         "matches": matches,
         "gap_created": gap_created,
         "gap_id": gap_id,
+        "fault_class_guess": guess,
         "threshold": GAP_THRESHOLD,
     }
 
 
-def _record_gap(db, req, top_score) -> str:
+def _record_gap(db, req, top_score, guess=None) -> str:
     doc = {
+        # operator_query gaps come from a real operator question the system could
+        # not answer -> higher priority than taxonomy gaps (see /coverage).
+        "origin": "operator_query",
+        "priority": 100,
+        "query_text": req["symptom"],
+        "fault_class_guess": guess,
         "symptom": req["symptom"],
         "fault_code": req.get("fault_code"),
         "equipment_model": req.get("equipment_model"),
