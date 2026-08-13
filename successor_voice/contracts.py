@@ -34,6 +34,10 @@ class CoverageGap:
     station: str = ""         # which station raised it, e.g. "Reflow 2"
     created_at: str = ""      # when the operator failure happened (for "on Tuesday")
     validator_objection: str = ""  # if it bounced from the validator, the specific reason
+    # --- carried from his /coverage so the write-back can address the right doc ---
+    fault_code: str = ""      # "SP-007"; taxonomy gaps only. ProcedureIn REQUIRES this.
+    gap_id: str = ""          # operator_query gaps only
+    query_text: str = ""      # operator_query gaps: what the operator actually asked
 
 
 @dataclass

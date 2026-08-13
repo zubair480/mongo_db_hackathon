@@ -52,35 +52,49 @@ check("capture_ready true when complete",
       extraction.capture_ready({"steps": [{"action": "a"}], "decision_criteria": "y",
                                 "branches": [{"condition": "c"}]}))
 
-print("\n--- Phase 2: gap provenance + priority boost ---")
+print("\n--- Phase 2: gap provenance + priority boost (REAL backend shapes) ---")
 store = HttpKnowledgeStore(BackendClient(FakeTransport()))
 gaps = store.get_coverage()
-check("coverage maps provenance fields",
-      any(g.source == "failed_query" and g.station == "Reflow 2" for g in gaps))
+# his `origin` -> my `source`, his "operator_query" -> my "failed_query"
+check("origin->source vocabulary translated",
+      any(g.source == "failed_query" for g in gaps))
+check("taxonomy gaps keep taxonomy source",
+      any(g.source == "taxonomy" for g in gaps))
 picked = ia.pick_next_gap(gaps)
-check("failed-query gap outranks higher raw-priority taxonomy gap",
-      picked.fault_class == "tombstoning")   # eff 70+25 > 80
-check("provenance line spoken for failed-query gap",
-      "Reflow 2" in ia.provenance_line(picked) and "Tuesday" in ia.provenance_line(picked))
+check("operator_query gap comes back FIRST", picked.source == "failed_query")
 check("no provenance line for taxonomy gap",
       ia.provenance_line(next(g for g in gaps if g.source == "taxonomy")) == "")
 
+# KNOWN BLOCKED: /coverage sends no station_name or created_at on operator_query
+# gaps, so the marquee line cannot be spoken from live data yet.
+check("BLOCKED(backend): marquee line silent without station/created_at",
+      ia.provenance_line(picked) == "")
+# ...and proves it lights up the moment those two fields land.
+prov = HttpKnowledgeStore(BackendClient(FakeTransport(with_provenance=True)))
+pgap = ia.pick_next_gap(prov.get_coverage())
+line = ia.provenance_line(pgap)
+check("marquee line works once backend adds the two fields",
+      "Reflow 2" in line and "Tuesday" in line)
+
 print("\n--- HTTP seam (client <-> contract-faithful fake) ---")
-doc = ProcedureDoc("solder_bridging", "Bridging", "line-3", [{"action": "a"}],
-                   "crit", [{"condition": "c"}], "ray", confidence=0.8, status="deployable")
+doc = ProcedureDoc("SB-002", "Bridging", "line-3", [{"order": 1, "action": "a"}],
+                   "crit", [{"condition": "c", "then_action": "d"}], "chen",
+                   confidence=0.8, status="deployable")
 store.upsert_procedure(doc)
-check("upsert returns procedure_id", doc.procedure_id == "proc_solder_bridging")
-check("deployable capture clears the gap",
-      all(g.fault_class != "solder_bridging" for g in store.get_coverage()))
-store.mark_knowledge_gap("head_in_pillow", "no failure branch")
-hip = next(g for g in store.get_coverage() if g.fault_class == "head_in_pillow")
-check("mark_gap carries validator objection back", hip.validator_objection == "no failure branch")
+check("upsert returns his procedure_id", doc.procedure_id == "proc_sb_002")
+check("captured fault class drops out of gaps",
+      all(g.fault_code != "SB-002" for g in store.get_coverage()))
+# BACKEND ASK: no gap-return endpoint. Must report persisted=False loudly and
+# still let the interview continue — never claim it landed in Atlas.
+_res = store.mark_knowledge_gap("HP-004", "no failure branch")
+check("BLOCKED(backend): gap-return reports persisted=False, does not crash",
+      _res.get("persisted") is False and _res.get("backend_ask") == "POST /gaps")
 
 print("\n--- interview handlers (my brain behind /interview/*) ---")
 captured_events = []
 events.subscribe(lambda ev, p: captured_events.append(ev))
 svc = ih.InterviewService(HttpKnowledgeStore(BackendClient(FakeTransport())),
-                          source_person="ray", role="engineer")
+                          source_person="chen", role="engineer")
 nq = svc.next_question("s1")
 check("next_question returns contract shape",
       set(nq) == {"question", "target_fault_class", "is_followup", "coverage_now"})
@@ -126,15 +140,15 @@ check("opening survives dead LLM",
 
 print("\n--- consent + attribution + <2s live mute ---")
 check("attribution format",
-      dv.build_attribution("ray", "March 2024", "seven of eight times")
-      == "Ray, captured March 2024, this worked seven of eight times.")
+      dv.build_attribution("chen", "March 2024", "seven of eight times")
+      == "Chen, captured March 2024, this worked seven of eight times.")
 ledger = consent.ConsentLedger()
-ledger.grant("ray", "VOICE123", scope="line-3 only", granted_at="March 2024")
+ledger.grant("chen", "VOICE123", scope="line-3 only", granted_at="March 2024")
 dv.el.synthesize = lambda text, voice_id, **k: b"FAKEAUDIO"
-proc = {"source_engineer": "ray", "captured_at": "March 2024", "success_rate": "7 of 8"}
+proc = {"source_engineer": "chen", "captured_at": "March 2024", "success_rate": "7 of 8"}
 check("consent active -> audio present", dv.deliver("x", proc, ledger).audio == b"FAKEAUDIO")
 d = Deadline()
-ledger.revoke("ray", revoked_at="today")
+ledger.revoke("chen", revoked_at="today")
 muted = dv.deliver("do the thing", proc, ledger)
 check("revoked -> audio muted in <2s", muted.audio is None and d.elapsed() < 2.0)
 check("revoked -> text preserved", "do the thing" in muted.text)
