@@ -1,3 +1,4 @@
+# --- python (backend + voice layer) ---
 __pycache__/
 *.pyc
 .venv/
@@ -5,7 +6,13 @@ venv/
 env/
 .env
 *.log
-.DS_Store
 .rocketride/
 cache_tts/
 *.mp3
+
+# --- node (UI) ---
+node_modules
+dist
+*.local
+
+.DS_Store
