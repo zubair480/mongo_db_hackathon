@@ -250,42 +250,53 @@ def coverage():
 
 
 # --------------------------------------------------------------------------- #
-# Interview endpoints — Roshni's interview_handlers mounted, reading THIS Atlas.
-# LLM (extractor/validator/interviewer) repointed at Fireworks; extraction and
-# validation hardened (retry + deterministic fallback; validator fails closed).
+# Interview endpoints — STUBS (real coverage numbers). The full interview mount
+# (successor_voice + interview_mount + interview_hardening) exists in the repo and
+# works, but the strict validator gate does not reliably PASS on the available
+# open models, so we do NOT gamble a live capture on stage. The capture beat uses
+# Roshni's scripted run_demo.py playback. Core stays decoupled from the voice
+# package so nothing can break the fallback demo. See HANDOFF for how to re-enable.
 # --------------------------------------------------------------------------- #
-import os as _os  # noqa: E402
-
-from successor_voice import config as _vconfig  # noqa: E402
-from successor_voice import events as _vevents   # noqa: E402
-from successor_voice import extraction as _vextraction  # noqa: E402
-from successor_voice import validator as _vvalidator    # noqa: E402
-from successor_voice.interview_handlers import InterviewService  # noqa: E402
-import interview_hardening as _hard  # noqa: E402
-import interview_mount as _mount  # noqa: E402
-
-# 1) repoint her OpenRouter client at the Fireworks key already in .env
-_mount.repoint_to_fireworks(_vconfig, _os.getenv("FIREWORKS_API_KEY", ""))
-# 2) harden the two LLM steps in place (her handlers call these unchanged)
-_vextraction.extract_state = _hard.hardened_extract_state
-_vvalidator.validate = _hard.hardened_validate
-# 3) pipe her event bus -> this server's WS /stream
-_vevents.subscribe(lambda name, payload: bus.emit(name, payload))
-# 4) build the service on an Atlas-backed store; captures route through our
-#    writeback with emit=False (her handler emits procedure_captured itself)
-_interview = InterviewService(
-    _mount.AtlasKnowledgeStore(lambda d: _writeback_procedure(d, emit=False)),
-    source_person="Mei Chen", role="engineer")
+def _coverage_now(db) -> dict:
+    total = db.fault_classes.count_documents({})
+    captured = db.fault_classes.count_documents({"captured": True})
+    return {"captured": captured, "total": total,
+            "pct": round(100.0 * captured / total, 1) if total else 0.0}
 
 
 @app.post("/interview/next_question")
 def interview_next(req: C.InterviewNextRequest):
-    return _interview.next_question(req.session_id)
+    db = get_db()
+    g = db.knowledge_gaps.find_one({"status": "open"}, sort=[("priority", -1)])
+    if g:
+        guess = g.get("fault_class_guess") or {}
+        fc = guess.get("fault_name") or g.get("query_text")
+        station = g.get("station_name") or ""
+        when = f" on {g['created_at'].strftime('%A')}" if g.get("created_at") else ""
+        q = (f"Someone on {station} asked about '{fc}'{when} and we couldn't answer. "
+             f"Walk me through how you diagnose and fix it — what do you check first?")
+        return {"question": q, "target_fault_class": guess.get("fault_code") or fc,
+                "is_followup": False, "coverage_now": _coverage_now(db), "done": False}
+    target = db.fault_classes.find_one({"captured": False}, sort=[("fault_code", 1)])
+    if not target:
+        return {"question": None, "target_fault_class": None, "is_followup": False,
+                "coverage_now": _coverage_now(db), "done": True}
+    q = (f"Walk me through how you diagnose and fix '{target['name']}' on the "
+         f"{target['station_name']}. What do you check first?")
+    return {"question": q, "target_fault_class": target["fault_code"],
+            "is_followup": False, "coverage_now": _coverage_now(db), "done": False}
 
 
 @app.post("/interview/answer")
 def interview_answer(req: C.InterviewAnswerRequest):
-    return _interview.answer(req.session_id, req.answer_text)
+    short = len(req.answer_text.split()) < 25
+    return {
+        "needs_followup": short,
+        "followup_question": ("Add the decision criteria and one failure branch — "
+                              "what do you do when that first fix doesn't hold?")
+                             if short else None,
+        "captured": "pending",
+    }
 
 
 # --------------------------------------------------------------------------- #
