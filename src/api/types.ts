@@ -2,17 +2,10 @@
  * Successor API contract.
  *
  * Mocked in-browser while VITE_API_BASE is empty.
- * Swap at ~1:55 by setting:
- *   VITE_API_BASE=http://<backend>
- *   VITE_WS_URL=ws://<backend>/stream
  *
  * Endpoints
- *   GET  /coverage
- *   GET  /gaps
- *   GET  /transcript
- *   GET  /station
  *   GET  /memory
- *   POST /query            { query, stationId }
+ *   POST /query            { query }
  *   POST /step/next        { procedureId, currentIndex }
  *   POST /feedback         { procedureId, stepIndex, worked }
  *   POST /memory/wipe
@@ -20,59 +13,45 @@
  *   WS   /stream
  */
 
-export type Priority = 1 | 2 | 3 | 4;
-export type Speaker = "INT" | "ENG" | "SYS";
+export type VoiceState = "listening" | "thinking" | "speaking" | "paused";
+export type Speaker = "INT" | "ENG";
 export type MemoryState = "live" | "wiped";
+export type AppView = "interview" | "help";
+export type TopicStatus = "done" | "current" | "upcoming";
 
-export type Procedure = {
-  id: string;
-  code: string;
-  name: string;
-  captured: boolean;
-  priority: Priority;
-  successRate: number;
-  trials: number;
-};
-
-export type Station = {
+export type InterviewTopic = {
   id: string;
   name: string;
-  short: string;
-  procedures: Procedure[];
+  status: TopicStatus;
 };
 
-export type CoveragePayload = {
-  captured: number;
-  total: number;
-  stations: Station[];
-};
-
-export type GapItem = {
+export type ProcedureStep = {
   id: string;
-  code: string;
-  name: string;
-  stationId: string;
-  stationName: string;
-  priority: Priority;
+  text: string;
 };
 
 export type TranscriptLine = {
-  t: string;
+  id: string;
   speaker: Speaker;
   text: string;
 };
 
-export type StationIdentity = {
-  stationId: string;
+export type ClarifyItem = {
+  id: string;
+  question: string;
+};
+
+export type Procedure = {
+  id: string;
   name: string;
-  boardRev: string;
-  line: string;
-  assetTag: string;
+  captured: boolean;
+  successRate: number;
+  trials: number;
+  steps: string[];
 };
 
 export type MemoryPayload = {
   state: MemoryState;
-  collection: "procedures";
   documents: number;
 };
 
@@ -84,21 +63,13 @@ export type Step = {
 
 export type Attribution = {
   engineer: string;
-  engineerId: string;
   capturedAt: string;
-  successRate: number;
-  trials: number;
-  station: string;
 };
 
 export type MatchInspector = {
-  collection: "procedures";
   keywordHit: string | null;
-  keywordIndex: string;
   vectorScore: number | null;
-  vectorIndex: string;
   rerankScore: number | null;
-  fusion: string;
   candidates: number;
   documents: number;
 };
@@ -108,7 +79,6 @@ export type QueryResponse = {
   reason?: "memory_wiped" | "no_match";
   procedureId?: string;
   procedureTitle?: string;
-  procedureCode?: string;
   step?: Step;
   attribution?: Attribution;
   match: MatchInspector;
@@ -120,14 +90,40 @@ export type FeedbackResponse = {
   trials: number;
 };
 
+export type KnowledgeStats = {
+  captured: number;
+  total: number;
+  stillToReview: number;
+  capturedNames: string[];
+};
+
+export type InterviewSnapshot = {
+  voice: VoiceState;
+  question: string;
+  topicTitle: string;
+  transcript: TranscriptLine[];
+  steps: ProcedureStep[];
+  clarify: ClarifyItem[];
+  ready: boolean;
+  confirmed: boolean;
+  complete: boolean;
+  paused: boolean;
+  started: boolean;
+  topics: InterviewTopic[];
+  stats: KnowledgeStats;
+};
+
 export type StreamEvent =
-  | { type: "transcript"; t: string; speaker: Speaker; text: string }
-  | {
-      type: "procedure_captured";
-      procedureId: string;
-      captured: number;
-      total: number;
-    }
-  | { type: "coverage"; captured: number; total: number }
+  | ({ type: "hydrate" } & InterviewSnapshot)
+  | { type: "voice"; state: VoiceState }
+  | { type: "transcript"; line: TranscriptLine }
+  | { type: "question"; text: string }
+  | { type: "steps"; steps: ProcedureStep[] }
+  | { type: "clarify"; items: ClarifyItem[] }
+  | { type: "procedure_ready" }
+  | { type: "procedure_confirmed"; stats: KnowledgeStats; topics: InterviewTopic[] }
+  | { type: "interview_started" }
+  | { type: "interview_ended"; stats: KnowledgeStats }
+  | { type: "paused"; paused: boolean }
   | { type: "memory"; state: MemoryState; documents: number }
-  | { type: "snapshot"; coverage: CoveragePayload; memory: MemoryPayload };
+  | { type: "snapshot"; memory: MemoryPayload; stats: KnowledgeStats };

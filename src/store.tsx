@@ -4,31 +4,63 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { api } from "./api/client";
-import { THIS_AGENT } from "./api/fixtures";
+import {
+  CURRENT_TOPIC_TITLE,
+  INITIAL_CAPTURED,
+  INTERVIEW_TOPICS,
+  STILL_TO_REVIEW,
+  TOTAL_PROCEDURES,
+} from "./api/fixtures";
 import type {
-  CoveragePayload,
-  GapItem,
+  AppView,
+  ClarifyItem,
+  InterviewTopic,
+  KnowledgeStats,
   MemoryPayload,
+  ProcedureStep,
   QueryResponse,
-  StationIdentity,
   TranscriptLine,
+  VoiceState,
 } from "./api/types";
 
 type Store = {
-  coverage: CoveragePayload;
-  gaps: GapItem[];
+  view: AppView;
+  setView: (view: AppView) => void;
+  voice: VoiceState;
+  question: string;
+  topicTitle: string;
   transcript: TranscriptLine[];
+  steps: ProcedureStep[];
+  clarify: ClarifyItem[];
+  ready: boolean;
+  confirmed: boolean;
+  complete: boolean;
+  paused: boolean;
+  started: boolean;
+  topics: InterviewTopic[];
+  stats: KnowledgeStats;
   memory: MemoryPayload;
-  station: StationIdentity;
-  justCapturedId: string | null;
   queryResult: QueryResponse | null;
   lastQuery: string;
   busy: boolean;
+  editingSteps: boolean;
+  editingTranscriptId: string | null;
+  recordingMs: number;
+  startInterview: () => void;
+  pauseInterview: () => void;
+  resumeInterview: () => void;
+  endInterview: () => void;
+  replayInterview: () => void;
+  confirmProcedure: () => void;
+  startEditingSteps: () => void;
+  updateStep: (id: string, text: string) => void;
+  startEditingTranscript: (id: string) => void;
+  saveTranscript: (id: string, text: string) => void;
+  cancelEditTranscript: () => void;
   wipe: () => Promise<void>;
   restore: () => Promise<void>;
   runQuery: (q: string) => Promise<void>;
@@ -37,114 +69,183 @@ type Store = {
 
 const Ctx = createContext<Store | null>(null);
 
-const EMPTY_COVERAGE: CoveragePayload = { captured: 0, total: 60, stations: [] };
-const EMPTY_MEMORY: MemoryPayload = { state: "live", collection: "procedures", documents: 0 };
+const EMPTY_STATS: KnowledgeStats = {
+  captured: INITIAL_CAPTURED,
+  total: TOTAL_PROCEDURES,
+  stillToReview: STILL_TO_REVIEW,
+  capturedNames: [],
+};
 
 export function SuccessorProvider({ children }: { children: ReactNode }) {
-  const [coverage, setCoverage] = useState<CoveragePayload>(EMPTY_COVERAGE);
-  const [gaps, setGaps] = useState<GapItem[]>([]);
+  const [view, setView] = useState<AppView>("interview");
+  const [voice, setVoice] = useState<VoiceState>("paused");
+  const [question, setQuestion] = useState("");
+  const [topicTitle, setTopicTitle] = useState(CURRENT_TOPIC_TITLE);
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
-  const [memory, setMemory] = useState<MemoryPayload>(EMPTY_MEMORY);
-  const [station, setStation] = useState<StationIdentity>(THIS_AGENT);
-  const [justCapturedId, setJustCapturedId] = useState<string | null>(null);
+  const [steps, setSteps] = useState<ProcedureStep[]>([]);
+  const [clarify, setClarify] = useState<ClarifyItem[]>([]);
+  const [ready, setReady] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [complete, setComplete] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [topics, setTopics] = useState<InterviewTopic[]>(INTERVIEW_TOPICS);
+  const [stats, setStats] = useState<KnowledgeStats>(EMPTY_STATS);
+  const [memory, setMemory] = useState<MemoryPayload>({ state: "live", documents: INITIAL_CAPTURED });
   const [queryResult, setQueryResult] = useState<QueryResponse | null>(null);
   const [lastQuery, setLastQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const bloomTimer = useRef<number | null>(null);
+  const [editingSteps, setEditingSteps] = useState(false);
+  const [editingTranscriptId, setEditingTranscriptId] = useState<string | null>(null);
+  const [recordingMs, setRecordingMs] = useState(0);
 
-  const refreshGaps = useCallback(async () => {
-    setGaps(await api.getGaps());
+  useEffect(() => {
+    const unsub = api.connectStream((event) => {
+      switch (event.type) {
+        case "hydrate":
+          setVoice(event.voice);
+          setQuestion(event.question);
+          setTopicTitle(event.topicTitle);
+          setTranscript(event.transcript);
+          setSteps(event.steps);
+          setClarify(event.clarify);
+          setReady(event.ready);
+          setConfirmed(event.confirmed);
+          setComplete(event.complete);
+          setPaused(event.paused);
+          setStarted(event.started);
+          setTopics(event.topics);
+          setStats(event.stats);
+          setMemory((prev) => ({ ...prev, documents: event.stats.captured }));
+          return;
+        case "voice":
+          setVoice(event.state);
+          return;
+        case "transcript":
+          setTranscript((prev) => [...prev, event.line]);
+          return;
+        case "question":
+          setQuestion(event.text);
+          return;
+        case "steps":
+          setSteps(event.steps);
+          return;
+        case "clarify":
+          setClarify(event.items);
+          return;
+        case "procedure_ready":
+          setReady(true);
+          return;
+        case "procedure_confirmed":
+          setConfirmed(true);
+          setReady(true);
+          setEditingSteps(false);
+          setStats(event.stats);
+          setTopics(event.topics);
+          setMemory((prev) => ({ ...prev, documents: event.stats.captured, state: "live" }));
+          return;
+        case "interview_started":
+          setStarted(true);
+          setPaused(false);
+          setComplete(false);
+          return;
+        case "interview_ended":
+          setComplete(true);
+          setPaused(false);
+          setVoice("paused");
+          setStats(event.stats);
+          if (event.stats.capturedNames.includes("Troubleshooting a stuck order")) {
+            setConfirmed(true);
+          }
+          return;
+        case "paused":
+          setPaused(event.paused);
+          return;
+        case "memory":
+          setMemory({ state: event.state, documents: event.documents });
+          return;
+        case "snapshot":
+          setMemory(event.memory);
+          setStats(event.stats);
+          if (event.memory.state === "wiped") {
+            setQueryResult((prev) =>
+              prev
+                ? {
+                    ok: false,
+                    reason: "memory_wiped",
+                    match: {
+                      ...prev.match,
+                      documents: 0,
+                      keywordHit: null,
+                      vectorScore: null,
+                      rerankScore: null,
+                      candidates: 0,
+                    },
+                  }
+                : null,
+            );
+          } else {
+            setQueryResult(null);
+          }
+          return;
+      }
+    });
+    return unsub;
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const [c, g, t, m, s] = await Promise.all([
-        api.getCoverage(),
-        api.getGaps(),
-        api.getTranscript(),
-        api.getMemory(),
-        api.getStation(),
-      ]);
-      if (cancelled) return;
-      setCoverage(c);
-      setGaps(g);
-      setTranscript(t);
-      setMemory(m);
-      setStation(s);
-    })();
+    if (!started || paused || complete) return;
+    const startedAt = Date.now() - recordingMs;
+    const id = window.setInterval(() => setRecordingMs(Date.now() - startedAt), 250);
+    return () => window.clearInterval(id);
+    // Preserve elapsed across pause/resume; do not restart from recordingMs each tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started, paused, complete]);
 
-    const unsub = api.connectStream((event) => {
-      if (event.type === "transcript") {
-        setTranscript((prev) => [...prev, { t: event.t, speaker: event.speaker, text: event.text }]);
-        return;
-      }
-      if (event.type === "procedure_captured") {
-        setJustCapturedId(event.procedureId);
-        if (bloomTimer.current) window.clearTimeout(bloomTimer.current);
-        bloomTimer.current = window.setTimeout(() => setJustCapturedId(null), 2200);
-        setCoverage((prev) => ({
-          ...prev,
-          captured: event.captured,
-          total: event.total,
-          stations: prev.stations.map((st) => ({
-            ...st,
-            procedures: st.procedures.map((p) =>
-              p.id === event.procedureId ? { ...p, captured: true } : p,
-            ),
-          })),
-        }));
-        setGaps((prev) => prev.filter((g) => g.id !== event.procedureId));
-        setMemory((prev) => ({ ...prev, documents: event.captured, state: "live" }));
-        return;
-      }
-      if (event.type === "snapshot") {
-        setCoverage(event.coverage);
-        setMemory(event.memory);
-        void refreshGaps();
-        if (event.memory.state === "wiped") {
-          setQueryResult((prev) =>
-            prev
-              ? {
-                  ok: false,
-                  reason: "memory_wiped",
-                  match: {
-                    ...prev.match,
-                    documents: 0,
-                    keywordHit: null,
-                    vectorScore: null,
-                    rerankScore: null,
-                    candidates: 0,
-                  },
-                }
-              : null,
-          );
-        } else {
-          setQueryResult(null);
-        }
-        return;
-      }
-      if (event.type === "memory") {
-        setMemory((prev) => ({
-          ...prev,
-          state: event.state,
-          documents: event.documents,
-        }));
-      }
-    });
+  const startInterview = useCallback(() => {
+    // Later: open mic / start ElevenLabs session here, then notify backend.
+    setRecordingMs(0);
+    api.startInterview();
+  }, []);
+  const pauseInterview = useCallback(() => api.pauseInterview(), []);
+  const resumeInterview = useCallback(() => api.resumeInterview(), []);
+  const endInterview = useCallback(() => api.endInterview(), []);
+  const replayInterview = useCallback(() => {
+    setRecordingMs(0);
+    setQueryResult(null);
+    setEditingSteps(false);
+    setEditingTranscriptId(null);
+    setView("interview");
+    api.replayInterview();
+  }, []);
 
-    return () => {
-      cancelled = true;
-      unsub();
-      if (bloomTimer.current) window.clearTimeout(bloomTimer.current);
-    };
-  }, [refreshGaps]);
+  const confirmProcedure = useCallback(() => {
+    api.confirmProcedure();
+  }, []);
+
+  const startEditingSteps = useCallback(() => setEditingSteps(true), []);
+
+  const updateStep = useCallback((id: string, text: string) => {
+    setSteps((prev) => prev.map((s) => (s.id === id ? { ...s, text } : s)));
+    api.editStep(id, text);
+  }, []);
+
+  const startEditingTranscript = useCallback((id: string) => {
+    setEditingTranscriptId(id);
+  }, []);
+
+  const saveTranscript = useCallback((id: string, text: string) => {
+    setTranscript((prev) => prev.map((l) => (l.id === id ? { ...l, text } : l)));
+    api.editTranscript(id, text);
+    setEditingTranscriptId(null);
+  }, []);
+
+  const cancelEditTranscript = useCallback(() => setEditingTranscriptId(null), []);
 
   const wipe = useCallback(async () => {
     const next = await api.wipe();
-    setCoverage(next);
-    setMemory(await api.getMemory());
-    setGaps(await api.getGaps());
+    setMemory(next);
+    setStats((prev) => ({ ...prev, captured: 0, stillToReview: TOTAL_PROCEDURES }));
     setQueryResult((prev) =>
       prev
         ? {
@@ -165,25 +266,19 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
 
   const restore = useCallback(async () => {
     const next = await api.restore();
-    setCoverage(next);
-    setMemory(await api.getMemory());
-    setGaps(await api.getGaps());
+    setMemory(next);
     setQueryResult(null);
   }, []);
 
-  const runQuery = useCallback(
-    async (q: string) => {
-      setBusy(true);
-      setLastQuery(q);
-      try {
-        const res = await api.query(q, station.stationId);
-        setQueryResult(res);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [station.stationId],
-  );
+  const runQuery = useCallback(async (q: string) => {
+    setBusy(true);
+    setLastQuery(q);
+    try {
+      setQueryResult(await api.query(q));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
 
   const markStep = useCallback(
     async (worked: boolean) => {
@@ -191,16 +286,8 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
       if (!current?.procedureId || !current.step) return;
       setBusy(true);
       try {
-        const fb = await api.feedback(current.procedureId, current.step.index, worked);
-        const next = await api.nextStep(current.procedureId, current.step.index);
-        if (next.attribution) {
-          next.attribution = {
-            ...next.attribution,
-            successRate: fb.successRate,
-            trials: fb.trials,
-          };
-        }
-        setQueryResult(next);
+        await api.feedback(current.procedureId, current.step.index, worked);
+        setQueryResult(await api.nextStep(current.procedureId, current.step.index));
       } finally {
         setBusy(false);
       }
@@ -210,30 +297,77 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Store>(
     () => ({
-      coverage,
-      gaps,
+      view,
+      setView,
+      voice,
+      question,
+      topicTitle,
       transcript,
+      steps,
+      clarify,
+      ready,
+      confirmed,
+      complete,
+      paused,
+      started,
+      topics,
+      stats,
       memory,
-      station,
-      justCapturedId,
       queryResult,
       lastQuery,
       busy,
+      editingSteps,
+      editingTranscriptId,
+      recordingMs,
+      startInterview,
+      pauseInterview,
+      resumeInterview,
+      endInterview,
+      replayInterview,
+      confirmProcedure,
+      startEditingSteps,
+      updateStep,
+      startEditingTranscript,
+      saveTranscript,
+      cancelEditTranscript,
       wipe,
       restore,
       runQuery,
       markStep,
     }),
     [
-      coverage,
-      gaps,
+      view,
+      voice,
+      question,
+      topicTitle,
       transcript,
+      steps,
+      clarify,
+      ready,
+      confirmed,
+      complete,
+      paused,
+      started,
+      topics,
+      stats,
       memory,
-      station,
-      justCapturedId,
       queryResult,
       lastQuery,
       busy,
+      editingSteps,
+      editingTranscriptId,
+      recordingMs,
+      startInterview,
+      pauseInterview,
+      resumeInterview,
+      endInterview,
+      replayInterview,
+      confirmProcedure,
+      startEditingSteps,
+      updateStep,
+      startEditingTranscript,
+      saveTranscript,
+      cancelEditTranscript,
       wipe,
       restore,
       runQuery,

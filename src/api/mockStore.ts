@@ -1,74 +1,89 @@
 import {
-  CAPTURE_TARGET_ID,
+  CAPTURED_NAMES,
   ENGINEER,
+  INITIAL_CAPTURED,
   INTERVIEW_SCRIPT,
-  PROCEDURE_STEPS,
-  STATIONS,
-  fallbackSteps,
+  INTERVIEW_TOPICS,
+  PROCEDURES,
+  STILL_TO_REVIEW,
+  STUCK_ORDER_ID,
+  TOTAL_PROCEDURES,
+  CURRENT_TOPIC_TITLE,
+  type ScriptBeat,
 } from "./fixtures";
 import type {
-  CoveragePayload,
+  ClarifyItem,
   FeedbackResponse,
-  GapItem,
+  InterviewSnapshot,
+  InterviewTopic,
+  KnowledgeStats,
   MatchInspector,
   MemoryPayload,
   MemoryState,
   Procedure,
+  ProcedureStep,
   QueryResponse,
-  Station,
   StreamEvent,
   TranscriptLine,
+  VoiceState,
 } from "./types";
 
 type Handler = (event: StreamEvent) => void;
 
-type Snapshot = {
-  stations: Station[];
-  transcript: TranscriptLine[];
-};
+type TimedBeat = ScriptBeat & { at: number };
 
-function cloneStations(stations: Station[]): Station[] {
-  return stations.map((s) => ({
-    ...s,
-    procedures: s.procedures.map((p) => ({ ...p })),
-  }));
+const TICK_MS = 100;
+
+function cloneProcedures(list: Procedure[]): Procedure[] {
+  return list.map((p) => ({ ...p, steps: [...p.steps] }));
 }
 
-function clock(): string {
-  const d = new Date();
-  return d.toTimeString().slice(0, 8);
+function cloneTopics(list: InterviewTopic[]): InterviewTopic[] {
+  return list.map((t) => ({ ...t }));
 }
 
-function flatten(stations: Station[]): Procedure[] {
-  return stations.flatMap((s) => s.procedures);
-}
-
-function capturedCount(stations: Station[]): number {
-  return flatten(stations).filter((p) => p.captured).length;
+function compile(script: ScriptBeat[]): TimedBeat[] {
+  let at = 0;
+  return script.map((beat) => {
+    at += beat.delay;
+    return { ...beat, at };
+  });
 }
 
 function emptyMatch(documents: number): MatchInspector {
   return {
-    collection: "procedures",
     keywordHit: null,
-    keywordIndex: "proc_lexical",
     vectorScore: null,
-    vectorIndex: "proc_vector",
     rerankScore: null,
-    fusion: "$rankFusion",
     candidates: 0,
     documents,
   };
 }
 
 class MockStore {
-  stations: Station[] = cloneStations(STATIONS);
+  procedures: Procedure[] = cloneProcedures(PROCEDURES);
+  topics: InterviewTopic[] = cloneTopics(INTERVIEW_TOPICS);
   transcript: TranscriptLine[] = [];
+  steps: ProcedureStep[] = [];
+  clarify: ClarifyItem[] = [];
+  voice: VoiceState = "paused";
+  question = "";
+  topicTitle = CURRENT_TOPIC_TITLE;
+  ready = false;
+  confirmed = false;
+  complete = false;
+  paused = false;
+  extraCaptured = INITIAL_CAPTURED - PROCEDURES.filter((p) => p.captured).length;
   memory: MemoryState = "live";
-  backup: Snapshot | null = null;
+  backup: Procedure[] | null = null;
   handlers = new Set<Handler>();
-  interviewStarted = false;
-  timers: number[] = [];
+
+  private timed = compile(INTERVIEW_SCRIPT);
+  private fired = new Set<number>();
+  private elapsed = 0;
+  private ticker: number | null = null;
+  private lineSeq = 0;
+  private started = false;
 
   emit(event: StreamEvent) {
     this.handlers.forEach((h) => h(event));
@@ -79,179 +94,212 @@ class MockStore {
     return () => this.handlers.delete(handler);
   }
 
-  coverage(): CoveragePayload {
-    const stations =
-      this.memory === "wiped"
-        ? this.stations.map((s) => ({
-            ...s,
-            procedures: s.procedures.map((p) => ({ ...p, captured: false })),
-          }))
-        : this.stations;
-    const captured = this.memory === "wiped" ? 0 : capturedCount(this.stations);
+  snapshot(): InterviewSnapshot {
     return {
-      captured,
-      total: flatten(this.stations).length,
-      stations,
+      voice: this.paused || !this.started ? "paused" : this.voice,
+      question: this.question,
+      topicTitle: this.topicTitle,
+      transcript: this.transcript.map((l) => ({ ...l })),
+      steps: this.steps.map((s) => ({ ...s })),
+      clarify: this.clarify.map((c) => ({ ...c })),
+      ready: this.ready,
+      confirmed: this.confirmed,
+      complete: this.complete,
+      paused: this.paused,
+      started: this.started,
+      topics: cloneTopics(this.topics),
+      stats: this.stats(),
     };
   }
 
-  gaps(): GapItem[] {
-    if (this.memory === "wiped") return [];
-    const items: GapItem[] = [];
-    for (const station of this.stations) {
-      for (const p of station.procedures) {
-        if (!p.captured) {
-          items.push({
-            id: p.id,
-            code: p.code,
-            name: p.name,
-            stationId: station.id,
-            stationName: station.name,
-            priority: p.priority,
-          });
-        }
-      }
-    }
-    return items.sort((a, b) => a.priority - b.priority || a.code.localeCompare(b.code));
+  stats(): KnowledgeStats {
+    const named = this.procedures.filter((p) => p.captured).length;
+    const captured = this.memory === "wiped" ? 0 : this.extraCaptured + named;
+    return {
+      captured,
+      total: TOTAL_PROCEDURES,
+      stillToReview: this.memory === "wiped" ? TOTAL_PROCEDURES : STILL_TO_REVIEW,
+      capturedNames: this.confirmed ? CAPTURED_NAMES : CAPTURED_NAMES.slice(1),
+    };
   }
 
   memoryPayload(): MemoryPayload {
     return {
       state: this.memory,
-      collection: "procedures",
-      documents: this.memory === "wiped" ? 0 : capturedCount(this.stations),
+      documents: this.stats().captured,
     };
   }
 
-  findProcedure(id: string): { station: Station; procedure: Procedure } | null {
-    for (const station of this.stations) {
-      const procedure = station.procedures.find((p) => p.id === id);
-      if (procedure) return { station, procedure };
-    }
-    return null;
+  startInterview() {
+    if (this.started || this.complete) return;
+    this.started = true;
+    this.paused = false;
+    this.emit({ type: "interview_started" });
+    this.startTicker();
   }
 
-  capture(procedureId: string) {
-    const found = this.findProcedure(procedureId);
-    if (!found || found.procedure.captured) return;
-    if (this.memory === "wiped" && this.backup) {
-      for (const s of this.backup.stations) {
-        const p = s.procedures.find((x) => x.id === procedureId);
-        if (p) p.captured = true;
-      }
-      return;
-    }
-    found.procedure.captured = true;
-    const captured = capturedCount(this.stations);
-    const total = flatten(this.stations).length;
-    this.emit({
-      type: "procedure_captured",
-      procedureId,
-      captured,
-      total,
+  pauseInterview() {
+    if (!this.started || this.complete || this.paused) return;
+    this.paused = true;
+    this.stopTicker();
+    this.emit({ type: "paused", paused: true });
+    this.emit({ type: "voice", state: "paused" });
+  }
+
+  resumeInterview() {
+    if (!this.started || this.complete || !this.paused) return;
+    this.paused = false;
+    this.emit({ type: "paused", paused: false });
+    this.emit({ type: "voice", state: this.voice === "paused" ? "paused" : this.voice });
+    if (!this.ready) this.startTicker();
+  }
+
+  endInterview() {
+    if (!this.started || this.complete) return;
+    this.stopTicker();
+    this.paused = false;
+    this.complete = true;
+    this.voice = "paused";
+    if (this.steps.length >= 5 && !this.confirmed) this.confirmProcedure(true);
+    this.emit({ type: "voice", state: "paused" });
+    this.emit({ type: "interview_ended", stats: this.stats() });
+  }
+
+  replayInterview() {
+    this.stopTicker();
+    this.procedures = cloneProcedures(PROCEDURES);
+    this.topics = cloneTopics(INTERVIEW_TOPICS);
+    this.transcript = [];
+    this.steps = [];
+    this.clarify = [];
+    this.voice = "paused";
+    this.question = "";
+    this.topicTitle = CURRENT_TOPIC_TITLE;
+    this.ready = false;
+    this.confirmed = false;
+    this.complete = false;
+    this.paused = false;
+    this.fired = new Set();
+    this.elapsed = 0;
+    this.lineSeq = 0;
+    this.started = false;
+    this.backup = null;
+    this.memory = "live";
+    this.emit({ type: "hydrate", ...this.snapshot() });
+  }
+
+  confirmProcedure(emit = true) {
+    if (this.confirmed) return;
+    const found = this.procedures.find((p) => p.id === STUCK_ORDER_ID);
+    if (found) found.captured = true;
+    this.confirmed = true;
+    this.ready = true;
+    this.topics = this.topics.map((t) => {
+      if (t.id === "troubleshooting") return { ...t, status: "done" as const };
+      if (t.id === "common-failures") return { ...t, status: "current" as const };
+      return t;
     });
+    if (emit) {
+      this.emit({
+        type: "procedure_confirmed",
+        stats: this.stats(),
+        topics: cloneTopics(this.topics),
+      });
+    }
+  }
+
+  editTranscript(id: string, text: string) {
+    const line = this.transcript.find((l) => l.id === id);
+    if (!line) return;
+    line.text = text;
+  }
+
+  editStep(id: string, text: string) {
+    const step = this.steps.find((s) => s.id === id);
+    if (!step) return;
+    step.text = text;
+    const proc = this.procedures.find((p) => p.id === STUCK_ORDER_ID);
+    if (proc) {
+      const idx = this.steps.findIndex((s) => s.id === id);
+      if (idx >= 0) proc.steps[idx] = text;
+    }
   }
 
   wipe() {
-    if (this.memory === "wiped") return this.coverage();
-    this.backup = {
-      stations: cloneStations(this.stations),
-      transcript: [...this.transcript],
-    };
+    if (this.memory === "wiped") return this.memoryPayload();
+    this.backup = cloneProcedures(this.procedures);
     this.memory = "wiped";
-    const coverage = this.coverage();
+    const memory = this.memoryPayload();
     this.emit({ type: "memory", state: "wiped", documents: 0 });
-    this.emit({ type: "snapshot", coverage, memory: this.memoryPayload() });
-    return coverage;
+    this.emit({ type: "snapshot", memory, stats: this.stats() });
+    return memory;
   }
 
   restore() {
-    if (this.memory !== "wiped" || !this.backup) return this.coverage();
-    this.stations = cloneStations(this.backup.stations);
-    this.memory = "live";
+    if (this.memory !== "wiped" || !this.backup) return this.memoryPayload();
+    this.procedures = cloneProcedures(this.backup);
     this.backup = null;
-    const coverage = this.coverage();
-    this.emit({
-      type: "memory",
-      state: "live",
-      documents: coverage.captured,
-    });
-    this.emit({ type: "snapshot", coverage, memory: this.memoryPayload() });
-    return coverage;
+    this.memory = "live";
+    const memory = this.memoryPayload();
+    this.emit({ type: "memory", state: "live", documents: memory.documents });
+    this.emit({ type: "snapshot", memory, stats: this.stats() });
+    return memory;
   }
 
-  query(query: string, stationId: string): QueryResponse {
+  query(query: string): QueryResponse {
     const docs = this.memoryPayload().documents;
     if (this.memory === "wiped") {
       return { ok: false, reason: "memory_wiped", match: emptyMatch(0) };
     }
     const q = query.trim().toLowerCase();
-    if (!q) {
+    if (!q) return { ok: false, reason: "no_match", match: emptyMatch(docs) };
+
+    const captured = this.procedures.filter((p) => p.captured);
+    if (/stuck|checkout/.test(q) && !captured.some((p) => p.id === STUCK_ORDER_ID)) {
       return { ok: false, reason: "no_match", match: emptyMatch(docs) };
     }
+    const scored = captured.map((procedure) => {
+      const hay = `${procedure.name} ${procedure.steps.join(" ")}`.toLowerCase();
+      const tokens = q.split(/\s+/).filter((t) => t.length > 2);
+      const hits = tokens.filter((t) => hay.includes(t));
+      const keywordHit = hits[0] ?? (hay.includes(q) ? q : null);
+      const nameOverlap = tokens.length ? hits.length / tokens.length : 0;
+      let vector = Math.min(0.99, 0.4 + nameOverlap * 0.5 + (keywordHit ? 0.08 : 0));
+      if (procedure.id === STUCK_ORDER_ID && /stuck|checkout|queue|order/.test(q)) {
+        vector = Math.min(0.99, vector + 0.28);
+      }
+      const rerank = Math.min(0.99, vector * 0.7 + (keywordHit ? 0.2 : 0));
+      return { procedure, keywordHit, vector, rerank };
+    });
 
-    type Scored = {
-      station: Station;
-      procedure: Procedure;
-      keywordHit: string | null;
-      vector: number;
-      rerank: number;
-    };
-
-    const captured = this.stations.flatMap((station) =>
-      station.procedures
-        .filter((p) => p.captured)
-        .map((procedure) => {
-          const hay = `${procedure.code} ${procedure.name} ${station.name}`.toLowerCase();
-          const tokens = q.split(/\s+/).filter((t) => t.length > 2);
-          const hits = tokens.filter((t) => hay.includes(t));
-          const keywordHit = hits[0] ?? (hay.includes(q) ? q : null);
-          const stationBoost = station.id === stationId ? 0.08 : 0;
-          const nameOverlap = tokens.length ? hits.length / tokens.length : 0;
-          const vector = Math.min(0.99, 0.42 + nameOverlap * 0.48 + stationBoost + (keywordHit ? 0.06 : 0));
-          const rerank = Math.min(0.99, vector * 0.72 + (keywordHit ? 0.18 : 0) + stationBoost);
-          return { station, procedure, keywordHit, vector, rerank };
-        }),
-    );
-
-    captured.sort((a, b) => b.rerank - a.rerank);
-    const best: Scored | undefined = captured[0];
-    if (!best || best.rerank < 0.5) {
+    scored.sort((a, b) => b.rerank - a.rerank);
+    const best = scored[0];
+    if (!best || best.rerank < 0.55) {
       return {
         ok: false,
         reason: "no_match",
-        match: {
-          ...emptyMatch(docs),
-          candidates: Math.min(8, captured.length),
-          documents: docs,
-        },
+        match: { ...emptyMatch(docs), candidates: Math.min(8, scored.length), documents: docs },
       };
     }
 
-    const steps = PROCEDURE_STEPS[best.procedure.id] ?? fallbackSteps(best.procedure.name, best.station.name);
     return {
       ok: true,
       procedureId: best.procedure.id,
       procedureTitle: best.procedure.name,
-      procedureCode: best.procedure.code,
-      step: { index: 1, total: steps.length, instruction: steps[0] },
+      step: {
+        index: 1,
+        total: best.procedure.steps.length,
+        instruction: best.procedure.steps[0],
+      },
       attribution: {
         engineer: ENGINEER.name,
-        engineerId: ENGINEER.id,
         capturedAt: "2026-08-13",
-        successRate: best.procedure.successRate,
-        trials: best.procedure.trials,
-        station: best.station.name,
       },
       match: {
-        collection: "procedures",
         keywordHit: best.keywordHit,
-        keywordIndex: "proc_lexical",
         vectorScore: Number(best.vector.toFixed(3)),
-        vectorIndex: "proc_vector",
         rerankScore: Number(best.rerank.toFixed(3)),
-        fusion: "$rankFusion",
-        candidates: Math.min(8, captured.length),
+        candidates: Math.min(8, scored.length),
         documents: docs,
       },
     };
@@ -262,41 +310,29 @@ class MockStore {
     if (this.memory === "wiped") {
       return { ok: false, reason: "memory_wiped", match: emptyMatch(0) };
     }
-    const found = this.findProcedure(procedureId);
-    if (!found || !found.procedure.captured) {
+    const found = this.procedures.find((p) => p.id === procedureId);
+    if (!found || !found.captured) {
       return { ok: false, reason: "no_match", match: emptyMatch(docs) };
     }
-    const steps = PROCEDURE_STEPS[found.procedure.id] ?? fallbackSteps(found.procedure.name, found.station.name);
+    const steps = found.steps;
     const next = currentIndex + 1;
     const match: MatchInspector = {
-      collection: "procedures",
-      keywordHit: found.procedure.name.split(" ")[0].toLowerCase(),
-      keywordIndex: "proc_lexical",
+      keywordHit: found.name.split(" ")[0].toLowerCase(),
       vectorScore: 0.91,
-      vectorIndex: "proc_vector",
       rerankScore: 0.94,
-      fusion: "$rankFusion",
       candidates: 1,
       documents: docs,
     };
-    const attribution = {
-      engineer: ENGINEER.name,
-      engineerId: ENGINEER.id,
-      capturedAt: "2026-08-13",
-      successRate: found.procedure.successRate,
-      trials: found.procedure.trials,
-      station: found.station.name,
-    };
+    const attribution = { engineer: ENGINEER.name, capturedAt: "2026-08-13" };
     if (next > steps.length) {
       return {
         ok: true,
         procedureId,
-        procedureTitle: found.procedure.name,
-        procedureCode: found.procedure.code,
+        procedureTitle: found.name,
         step: {
           index: steps.length,
           total: steps.length,
-          instruction: "PROCEDURE COMPLETE — LOG OUTCOME ON THE LINE CARD.",
+          instruction: "That's the last step. You're done with this procedure.",
         },
         attribution,
         match,
@@ -305,8 +341,7 @@ class MockStore {
     return {
       ok: true,
       procedureId,
-      procedureTitle: found.procedure.name,
-      procedureCode: found.procedure.code,
+      procedureTitle: found.name,
       step: { index: next, total: steps.length, instruction: steps[next - 1] },
       attribution,
       match,
@@ -314,36 +349,72 @@ class MockStore {
   }
 
   feedback(procedureId: string, worked: boolean): FeedbackResponse {
-    const found = this.findProcedure(procedureId);
+    const found = this.procedures.find((p) => p.id === procedureId);
     if (!found) return { ok: false, successRate: 0, trials: 0 };
-    found.procedure.trials += 1;
+    found.trials += 1;
     if (worked) {
-      const succ = found.procedure.successRate * (found.procedure.trials - 1) + 1;
-      found.procedure.successRate = succ / found.procedure.trials;
+      found.successRate = (found.successRate * (found.trials - 1) + 1) / found.trials;
     } else {
-      const succ = found.procedure.successRate * (found.procedure.trials - 1);
-      found.procedure.successRate = succ / found.procedure.trials;
+      found.successRate = (found.successRate * (found.trials - 1)) / found.trials;
     }
-    return {
-      ok: true,
-      successRate: found.procedure.successRate,
-      trials: found.procedure.trials,
-    };
+    return { ok: true, successRate: found.successRate, trials: found.trials };
   }
 
-  startInterview() {
-    if (this.interviewStarted) return;
-    this.interviewStarted = true;
-    let acc = 0;
-    for (const line of INTERVIEW_SCRIPT) {
-      acc += line.delay;
-      const t = window.setTimeout(() => {
-        const row: TranscriptLine = { t: clock(), speaker: line.speaker, text: line.text };
-        this.transcript.push(row);
-        this.emit({ type: "transcript", ...row });
-        if (line.capture) this.capture(CAPTURE_TARGET_ID);
-      }, acc);
-      this.timers.push(t);
+  private startTicker() {
+    if (this.ticker != null || this.complete || this.ready) return;
+    this.ticker = window.setInterval(() => this.tick(), TICK_MS);
+    this.tick();
+  }
+
+  private stopTicker() {
+    if (this.ticker == null) return;
+    window.clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  private tick() {
+    if (this.paused || this.complete) return;
+    this.elapsed += TICK_MS;
+    this.timed.forEach((beat, i) => {
+      if (this.fired.has(i) || this.elapsed < beat.at) return;
+      this.fired.add(i);
+      this.apply(beat);
+    });
+  }
+
+  private apply(beat: TimedBeat) {
+    if (beat.voice) {
+      this.voice = beat.voice;
+      this.emit({ type: "voice", state: beat.voice });
+    }
+    if (beat.question) {
+      this.question = beat.question;
+      this.emit({ type: "question", text: beat.question });
+    }
+    if (beat.transcript) {
+      this.lineSeq += 1;
+      const line: TranscriptLine = {
+        id: `line-${this.lineSeq}`,
+        speaker: beat.transcript.speaker,
+        text: beat.transcript.text,
+      };
+      this.transcript.push(line);
+      this.emit({ type: "transcript", line });
+    }
+    if (beat.steps) {
+      this.steps = beat.steps.map((s) => ({ ...s }));
+      this.emit({ type: "steps", steps: this.steps.map((s) => ({ ...s })) });
+    }
+    if (beat.clarify) {
+      this.clarify = beat.clarify.map((c) => ({ ...c }));
+      this.emit({ type: "clarify", items: this.clarify.map((c) => ({ ...c })) });
+    }
+    if (beat.ready) {
+      this.ready = true;
+      this.voice = "paused";
+      this.emit({ type: "voice", state: "paused" });
+      this.emit({ type: "procedure_ready" });
+      this.stopTicker();
     }
   }
 }

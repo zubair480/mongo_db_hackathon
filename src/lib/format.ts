@@ -2,27 +2,16 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
-export function pct(rate: number): string {
-  return `${Math.round(rate * 100)}%`;
-}
-
 export function formatScore(n: number | null): string {
   if (n === null) return "—";
   return n.toFixed(3);
 }
 
-export function formatAttribution(a: {
-  engineer: string;
-  capturedAt: string;
-  successRate: number;
-  trials: number;
-}): string {
-  const surname = a.engineer.trim().split(/\s+/).pop() ?? a.engineer;
-  const dt = new Date(`${a.capturedAt}T00:00:00`);
-  const when = Number.isNaN(dt.getTime())
-    ? a.capturedAt
-    : dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-  if (a.trials === 0) return `${surname}, captured ${when}, unproven`;
-  const ok = Math.round(a.successRate * a.trials);
-  return `${surname}, captured ${when}, ${ok} of ${a.trials}`;
+export function formatClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(h)}:${pad(m)}:${pad(s)}`;
 }

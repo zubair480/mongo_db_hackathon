@@ -1,14 +1,9 @@
 import { mockStore } from "./mockStore";
-import { THIS_AGENT } from "./fixtures";
 import type {
-  CoveragePayload,
   FeedbackResponse,
-  GapItem,
   MemoryPayload,
   QueryResponse,
-  StationIdentity,
   StreamEvent,
-  TranscriptLine,
 } from "./types";
 
 const BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "");
@@ -29,36 +24,16 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   useMock: USE_MOCK,
 
-  async getCoverage(): Promise<CoveragePayload> {
-    if (USE_MOCK) return mockStore.coverage();
-    return http("/coverage");
-  },
-
-  async getGaps(): Promise<GapItem[]> {
-    if (USE_MOCK) return mockStore.gaps();
-    return http("/gaps");
-  },
-
-  async getTranscript(): Promise<TranscriptLine[]> {
-    if (USE_MOCK) return [...mockStore.transcript];
-    return http("/transcript");
-  },
-
-  async getStation(): Promise<StationIdentity> {
-    if (USE_MOCK) return THIS_AGENT;
-    return http("/station");
-  },
-
   async getMemory(): Promise<MemoryPayload> {
     if (USE_MOCK) return mockStore.memoryPayload();
     return http("/memory");
   },
 
-  async query(query: string, stationId: string): Promise<QueryResponse> {
-    if (USE_MOCK) return mockStore.query(query, stationId);
+  async query(query: string): Promise<QueryResponse> {
+    if (USE_MOCK) return mockStore.query(query);
     return http("/query", {
       method: "POST",
-      body: JSON.stringify({ query, stationId }),
+      body: JSON.stringify({ query }),
     });
   },
 
@@ -78,20 +53,52 @@ export const api = {
     });
   },
 
-  async wipe(): Promise<CoveragePayload> {
+  async wipe(): Promise<MemoryPayload> {
     if (USE_MOCK) return mockStore.wipe();
     return http("/memory/wipe", { method: "POST" });
   },
 
-  async restore(): Promise<CoveragePayload> {
+  async restore(): Promise<MemoryPayload> {
     if (USE_MOCK) return mockStore.restore();
     return http("/memory/restore", { method: "POST" });
+  },
+
+  pauseInterview() {
+    mockStore.pauseInterview();
+  },
+
+  resumeInterview() {
+    mockStore.resumeInterview();
+  },
+
+  startInterview() {
+    mockStore.startInterview();
+  },
+
+  endInterview() {
+    mockStore.endInterview();
+  },
+
+  replayInterview() {
+    mockStore.replayInterview();
+  },
+
+  confirmProcedure() {
+    mockStore.confirmProcedure();
+  },
+
+  editTranscript(id: string, text: string) {
+    mockStore.editTranscript(id, text);
+  },
+
+  editStep(id: string, text: string) {
+    mockStore.editStep(id, text);
   },
 
   connectStream(onEvent: (event: StreamEvent) => void): () => void {
     if (USE_MOCK) {
       const unsub = mockStore.subscribe(onEvent);
-      mockStore.startInterview();
+      onEvent({ type: "hydrate", ...mockStore.snapshot() });
       return unsub;
     }
     const ws = new WebSocket(WS_URL);
