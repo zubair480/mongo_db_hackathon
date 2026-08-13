@@ -1,0 +1,8 @@
+pymongo>=4.8
+fastapi>=0.111
+uvicorn[standard]>=0.30
+pydantic>=2.7
+langgraph>=0.2.20
+langgraph-checkpoint-mongodb>=0.1.0
+# optional: real embeddings if OPENAI_API_KEY is set (offline fallback otherwise)
+openai>=1.30
