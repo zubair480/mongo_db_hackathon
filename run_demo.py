@@ -45,12 +45,12 @@ def _play_interviewer(text):
 
 
 def _play_engineer(beat):
-    print(f"ENGINEER (Ray): {beat['text']}")
+    print(f"ENGINEER (Mei Chen): {beat['text']}")
     path = os.path.join(ds.RECORDINGS_DIR, beat.get("audio", ""))
     if os.path.exists(path) and not config.TEXT_MODE:
         # pre-recorded in a quiet room — no mic, no network
-        os.system(f"(ffplay -autoexit -nodisp -loglevel quiet {path} "
-                  f"|| afplay {path} || aplay -q {path}) >/dev/null 2>&1")
+        if not audio_io.play_file(path):
+            print(f"   [no audio player available — text fallback]")
     elif not config.TEXT_MODE:
         print(f"   [no recording at {path} — using text fallback]")
 
@@ -58,7 +58,7 @@ def _play_engineer(beat):
 def run():
     events.subscribe(lambda ev, p: print(f"   ▶ WS event: {ev} {p}"))
     consent = ConsentLedger()
-    consent.grant("ray", config.ENGINEER_VOICE_ID or "STOCK_VOICE",
+    consent.grant("chen", config.ENGINEER_VOICE_ID or "STOCK_VOICE",
                   scope="line-3 SMT troubleshooting answers only",
                   granted_at="March 2024")
 
@@ -71,22 +71,22 @@ def run():
     # capture lands -> coverage map ticks
     events.publish("procedure_captured",
                    {"fault_class": ds.CAPTURED_DOC["fault_class"],
-                    "source": "ray", "role": "engineer"})
+                    "source": "chen", "role": "engineer"})
     events.publish("coverage_changed", {"captured": "+1"})
 
     print("\n========== DEPLOYMENT ==========")
     print(f"OPERATOR: {ds.DEPLOY_QUESTION}")
     ans = dv.deliver(ds.DEPLOY_ANSWER, ds.CAPTURED_DOC, consent)
-    print(f"SUCCESSOR (Ray's voice): {ans.text}")
+    print(f"SUCCESSOR (Mei Chen's voice): {ans.text}")
     if ans.audio:
         audio_io.play_mp3(ans.audio)
 
     print("\n========== ETHICS: CONSENT REVOCATION ==========")
     d = Deadline()
-    consent.revoke("ray", revoked_at="today")
+    consent.revoke("chen", revoked_at="today")
     muted = dv.deliver(ds.DEPLOY_ANSWER, ds.CAPTURED_DOC, consent)
     took = d.elapsed()
-    print(f"Ray revoked voice rights. Re-asking the same question…")
+    print(f"Mei Chen revoked voice rights. Re-asking the same question…")
     print(f"SUCCESSOR: [VOICE MUTED — {muted.muted_reason}]")
     print(f"Text still delivered: {muted.text[:70]}…")
     print(f"Mute took {took*1000:.0f} ms (requirement: < 2000 ms) — "
