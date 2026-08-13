@@ -5,7 +5,7 @@ Guarantees demanded by the spec:
   * Runs a retrieved procedure ONE STEP AT A TIME. Never dumps the whole thing.
   * After each step, PAUSES and waits for the operator's worked = true/false.
   * worked=false walks to the next fallback the engineer described; the final
-    fallback step IS the ALTERNATE path Ray documented. worked=true resolves.
+    fallback step IS the ALTERNATE path Mei documented. worked=true resolves.
   * MongoDB checkpointer, one thread_id per repair session.
   * Survives process kill: state lives in Mongo, get_session() rehydrates the
     exact pending step after a restart; step_session() resumes from there.

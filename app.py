@@ -282,7 +282,7 @@ def _writeback_procedure(doc: dict):
         "equipment_model": (fc or {}).get("equipment_model"),
         "component_names": (fc or {}).get("component_names", []),
         "board_rev": (fc or {}).get("board_rev"),
-        "engineer": doc.get("engineer", "Ray Delgado"),
+        "engineer": doc.get("engineer", "Mei Chen"),
         "symptom": doc["symptom"],
         "symptom_embedding": embed(doc["symptom"], kind="document"),
         "steps": doc.get("steps", []),
@@ -310,7 +310,7 @@ def create_procedure(doc: C.ProcedureIn, background: BackgroundTasks):
 
 
 # --------------------------------------------------------------------------- #
-# ABLATION — /demo/wipe + /demo/restore (the "remove Ray, watch it fail" demo)
+# ABLATION — /demo/wipe + /demo/restore (the "remove Mei, watch it fail" demo)
 # --------------------------------------------------------------------------- #
 @app.post("/demo/wipe")
 def demo_wipe():

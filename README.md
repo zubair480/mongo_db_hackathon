@@ -45,7 +45,7 @@ demo still runs with just an Atlas URI (semantic quality is reduced).
 | `POST /interview/next_question` · `POST /interview/answer` | STUBS (Roshni owns the agent) |
 | `POST /procedures` | Validator writeback (async); marks fault captured, resolves gaps |
 | `WS /stream` | events: `procedure_captured`, `coverage_changed`, `gap_created`, `fix_confirmed` |
-| `POST /demo/wipe` · `POST /demo/restore` | Ablation demo — remove/restore Ray's knowledge (<0.5s each) |
+| `POST /demo/wipe` · `POST /demo/restore` | Ablation demo — remove/restore Mei's knowledge (<0.5s each) |
 
 **Gap loop:** a `/retrieve` below the confidence threshold writes a `knowledge_gap`
 with `origin="operator_query"` + the query text, emits `gap_created`, and surfaces

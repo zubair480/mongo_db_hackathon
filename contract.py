@@ -98,7 +98,7 @@ class ProcedureIn(BaseModel):
     fault_code: str
     fault_name: Optional[str] = None
     station_id: Optional[str] = None
-    engineer: str = "Ray Delgado"
+    engineer: str = "Mei Chen"
     symptom: str
     steps: list[ProcedureStep] = Field(default_factory=list)
     decision_criteria: Optional[str] = None

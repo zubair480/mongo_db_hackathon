@@ -9,11 +9,11 @@ Run AFTER schema.py (indexes first). From the project root, cmd.exe:
 Produces:
   6 stations
   60 fault_classes (real SMT vocabulary)
-  22 captured procedures attributed to Ray Delgado
+  22 captured procedures attributed to Mei Chen
      - steps[], decision_criteria, >=1 failure branch each
   fix_attempts history -> non-trivial success rates (some 8/8, some 5/9)
   38 uncaptured fault classes = the coverage gaps
-  1 consent doc + 1 interview_session stub for Ray
+  1 consent doc + 1 interview_session stub for Mei
 
 Idempotent: wipes + reseeds the seven data collections (leaves checkpoints alone).
 """
@@ -28,7 +28,7 @@ from db.mongo import get_db
 
 random.seed(42)  # reproducible demo data
 NOW = datetime(2026, 8, 13, tzinfo=timezone.utc)  # deterministic "now"
-ENGINEER = "Ray Delgado"
+ENGINEER = "Mei Chen"
 
 
 # --------------------------------------------------------------------------- #
@@ -119,6 +119,45 @@ FAULTS: dict[str, list[tuple[str, list[str], bool]]] = {
     ],
 }
 
+# Distinct, non-boilerplate symptom text for the ~10 demo-path faults. Each uses
+# vocabulary specific to its failure mode so vector search can tell them apart
+# (the generic template shared station boilerplate and blurred the reflow faults).
+# ASCII only, to avoid terminal mojibake in the fallback demo.
+DISTINCT_SYMPTOMS = {
+    "RO-002": ("Small two-terminal chip passives lift and stand upright on one end "
+               "during reflow, like miniature tombstones, when one pad wets and pulls "
+               "the part before the other pad melts. Seen most on 0402 and 0201 chips "
+               "near a thermal mass or board edge where heating is uneven."),
+    "RO-001": ("The oven thermal profile has drifted outside the SAC305 window: peak "
+               "temperature and time-above-liquidus no longer match the recipe, so joint "
+               "formation is inconsistent from board to board and zone to zone."),
+    "RO-003": ("Tiny spheres of solder scatter around the joints and across the board "
+               "laminate after reflow, satellite balls flung off the paste deposit as "
+               "trapped flux volatiles outgas too quickly during ramp."),
+    "RO-004": ("Joints look dull, grainy and only partly coalesced, the solder never "
+               "reached full liquidus or failed to wet, leaving weak high-resistance "
+               "connections, typically over a large copper ground plane that sinks heat."),
+    "RO-005": ("Fine-pitch joint surfaces look like a bunch of grapes, clusters of "
+               "partially melted powder spheres that never merged into a smooth fillet, "
+               "driven by paste oxidation and thin deposits on tiny apertures."),
+    "RO-006": ("A BGA solder ball and the pad paste touch but never merge, an open that "
+               "reads as closed until X-ray, the ball resting in a pillow of uncoalesced "
+               "paste caused by dynamic package warpage and weak flux activity."),
+    "SP-001": ("Unwanted solder shorts span adjacent pads, bridging fine-pitch QFN and "
+               "QFP leads together right after paste printing, usually from excess paste "
+               "volume, slump, or a misregistered stencil aperture."),
+    "PP-001": ("The tape feeder stops advancing parts: a torn carrier tape or a component "
+               "jammed in the sprocket halts the pick and throws a feed error on the "
+               "placement machine, starving that slot."),
+    "PP-002": ("The placement head cannot pick parts off the feeder, the nozzle loses "
+               "vacuum on the component and drops or skips it during pickup, worst on "
+               "tiny 0201 chips and thin QFN bodies."),
+    "AOI-001": ("The automated optical inspector flags good solder joints as defective, "
+                "a flood of false calls on one component type caused by lighting drift or "
+                "a mismatched library model rather than any real quality escape."),
+}
+
+
 # fault_code -> (successes, attempts) for the 22 captured procedures.
 SUCCESS_RATES = {
     "SP-001": (8, 8), "SP-002": (7, 9), "SP-003": (6, 7), "SP-004": (5, 9), "SP-005": (7, 8),
@@ -158,7 +197,7 @@ RICH = {
     },
     "SP-002": {  # Stencil aperture clogging
         "steps": [
-            _step(0, "Check the understencil wipe frequency. Ray runs it every 5 prints on 0201 work; look at the counter.",
+            _step(0, "Check the understencil wipe frequency. Mei runs it every 5 prints on 0201 work; look at the counter.",
                   "Wipe interval > 8 prints on 0201 => that's your cause.", on_fail_goto=None),
             _step(1, "Run a solvent understencil clean cycle now and inspect 3 apertures under the scope for residual paste.",
                   "Apertures clear => reset wipe interval to 5 and resume.", on_fail_goto=2),
@@ -316,7 +355,8 @@ def main():
     for sid, sname, emodel, prefix, brev in STATIONS:
         for i, (fname, comps, captured) in enumerate(FAULTS[sid], start=1):
             fault_code = f"{prefix}-{i:03d}"
-            symptom = f"{fname} observed at the {sname} ({emodel}), affecting {', '.join(comps)}."
+            symptom = DISTINCT_SYMPTOMS.get(fault_code) or \
+                f"{fname} observed at the {sname} ({emodel}), affecting {', '.join(comps)}."
             fc_id = f"fc_{fault_code.lower().replace('-', '_')}"
             fault_docs.append({
                 "_id": fc_id,
@@ -378,7 +418,7 @@ def main():
     db.procedures.insert_many(procedure_docs)
     db.fix_attempts.insert_many(attempt_docs)
 
-    # Consent + interview stub for Ray (interview agent owned by a teammate)
+    # Consent + interview stub for Mei (interview agent owned by a teammate)
     db.consent.insert_one({
         "engineer": ENGINEER,
         "role": "Senior SMT Process Engineer",
