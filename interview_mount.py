@@ -19,9 +19,13 @@ from db.mongo import get_db
 # interviewer without an OpenRouter key. Two different families keep the
 # validator an independent second opinion, per her design.
 FIREWORKS_BASE = "https://api.fireworks.ai/inference/v1"
-EXTRACTOR_MODEL = "accounts/fireworks/models/deepseek-v4-flash"
-VALIDATOR_MODEL = "accounts/fireworks/models/kimi-k2p6"
-INTERVIEWER_MODEL = "accounts/fireworks/models/gpt-oss-20b"
+# Three different families: extractor != validator keeps the gate independent.
+# Chosen for latency + reliable content (some FW reasoning models return empty
+# content / time out on large prompts).
+EXTRACTOR_MODEL = "accounts/fireworks/models/deepseek-v4-flash"   # ~11s, great JSON
+VALIDATOR_MODEL = "accounts/fireworks/models/minimax-m3"          # ~6s, well-calibrated
+INTERVIEWER_MODEL = "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b"  # ~5s
+LLM_TIMEOUT = 25.0   # was 12s in her config -> too aggressive, dropped valid-but-slow replies
 
 
 def repoint_to_fireworks(config, api_key: str) -> None:
@@ -31,6 +35,13 @@ def repoint_to_fireworks(config, api_key: str) -> None:
     config.EXTRACTOR_MODEL = EXTRACTOR_MODEL
     config.VALIDATOR_MODEL = VALIDATOR_MODEL
     config.INTERVIEWER_MODEL = INTERVIEWER_MODEL
+    config.OPENROUTER_TIMEOUT = LLM_TIMEOUT
+    # Preconfigure her cached client with a sane timeout + a single retry so a
+    # slow reasoning model doesn't get multiplied into a 75s stall.
+    from openai import OpenAI
+    from successor_voice import openrouter_client as orc
+    orc._client = OpenAI(base_url=FIREWORKS_BASE, api_key=api_key,
+                         max_retries=1, timeout=LLM_TIMEOUT)
 
 
 def _synth_fault_code(name: str) -> str:
