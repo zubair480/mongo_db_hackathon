@@ -114,7 +114,7 @@ def retrieve(req: C.RetrieveRequest):
 
     if res["gap_created"]:
         # THE GAP LOOP: operator asked something we couldn't answer. Include
-        # station_name + created_at so the gap queue + interview agent get them.
+        # station_name + created_at so Swetha's queue + Roshni's agent get them.
         gdoc = db.knowledge_gaps.find_one({"_id": ObjectId(res["gap_id"])}) if res["gap_id"] else None
         station_name = (gdoc or {}).get("station_name") or ""
         created_at = (gdoc or {}).get("created_at")
@@ -250,46 +250,48 @@ def coverage():
 
 
 # --------------------------------------------------------------------------- #
-# Interview endpoints — functional STUBS (Roshni owns the real agent).
-# Real coverage numbers; canned question generation.
+# Interview endpoints — Roshni's interview_handlers mounted, reading THIS Atlas.
+# LLM (extractor/validator/interviewer) repointed at Fireworks; extraction and
+# validation hardened (retry + deterministic fallback; validator fails closed).
 # --------------------------------------------------------------------------- #
-def _coverage_now(db) -> dict:
-    total = db.fault_classes.count_documents({})
-    captured = db.fault_classes.count_documents({"captured": True})
-    return {"captured": captured, "total": total,
-            "pct": round(100.0 * captured / total, 1) if total else 0.0}
+import os as _os  # noqa: E402
+
+from successor_voice import config as _vconfig  # noqa: E402
+from successor_voice import events as _vevents   # noqa: E402
+from successor_voice import extraction as _vextraction  # noqa: E402
+from successor_voice import validator as _vvalidator    # noqa: E402
+from successor_voice.interview_handlers import InterviewService  # noqa: E402
+import interview_hardening as _hard  # noqa: E402
+import interview_mount as _mount  # noqa: E402
+
+# 1) repoint her OpenRouter client at the Fireworks key already in .env
+_mount.repoint_to_fireworks(_vconfig, _os.getenv("FIREWORKS_API_KEY", ""))
+# 2) harden the two LLM steps in place (her handlers call these unchanged)
+_vextraction.extract_state = _hard.hardened_extract_state
+_vvalidator.validate = _hard.hardened_validate
+# 3) pipe her event bus -> this server's WS /stream
+_vevents.subscribe(lambda name, payload: bus.emit(name, payload))
+# 4) build the service on an Atlas-backed store; captures route through our
+#    writeback with emit=False (her handler emits procedure_captured itself)
+_interview = InterviewService(
+    _mount.AtlasKnowledgeStore(lambda d: _writeback_procedure(d, emit=False)),
+    source_person="Mei Chen", role="engineer")
 
 
 @app.post("/interview/next_question")
 def interview_next(req: C.InterviewNextRequest):
-    db = get_db()
-    target = db.fault_classes.find_one({"captured": False}, sort=[("fault_code", 1)])
-    if not target:
-        return {"question": None, "target_fault_class": None, "is_followup": False,
-                "coverage_now": _coverage_now(db), "done": True}
-    q = (f"Walk me through how you diagnose and fix '{target['name']}' on the "
-         f"{target['station_name']} ({target['equipment_model']}). What do you check first?")
-    return {"question": q, "target_fault_class": target["fault_code"],
-            "is_followup": False, "coverage_now": _coverage_now(db), "done": False}
+    return _interview.next_question(req.session_id)
 
 
 @app.post("/interview/answer")
 def interview_answer(req: C.InterviewAnswerRequest):
-    # STUB: a real validator (Roshni) decides follow-ups + structures the procedure.
-    short = len(req.answer_text.split()) < 25
-    return {
-        "needs_followup": short,
-        "followup_question": ("Can you add the decision criteria and one failure "
-                              "branch — what do you do when that first fix doesn't hold?")
-                             if short else None,
-        "captured": "pending",
-    }
+    return _interview.answer(req.session_id, req.answer_text)
 
 
 # --------------------------------------------------------------------------- #
 # POST /procedures — validator writes back async (BackgroundTasks).
 # --------------------------------------------------------------------------- #
-def _writeback_procedure(doc: dict):
+def _writeback_procedure(doc: dict, emit: bool = True):
     db = get_db()
     fc = db.fault_classes.find_one({"fault_code": doc["fault_code"]})
     station_id = doc.get("station_id") or (fc or {}).get("station_id")
@@ -320,8 +322,9 @@ def _writeback_procedure(doc: dict):
     db.knowledge_gaps.update_many(
         {"status": "open", "fault_class_guess.fault_code": doc["fault_code"]},
         {"$set": {"status": "resolved"}})
-    bus.emit("procedure_captured", {"procedure_id": proc_id, "fault_code": doc["fault_code"]})
-    bus.emit("coverage_changed", {"reason": "procedure_captured"})
+    if emit:
+        bus.emit("procedure_captured", {"procedure_id": proc_id, "fault_code": doc["fault_code"]})
+        bus.emit("coverage_changed", {"reason": "procedure_captured"})
 
 
 @app.post("/procedures")
