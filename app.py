@@ -15,6 +15,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from bson import ObjectId
 from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -112,12 +113,20 @@ def retrieve(req: C.RetrieveRequest):
                           board_rev=req.board_rev, top_k=req.top_k, db=db)
 
     if res["gap_created"]:
-        # THE GAP LOOP: operator asked something we couldn't answer.
+        # THE GAP LOOP: operator asked something we couldn't answer. Include
+        # station_name + created_at so the gap queue + interview agent get them.
+        gdoc = db.knowledge_gaps.find_one({"_id": ObjectId(res["gap_id"])}) if res["gap_id"] else None
+        station_name = (gdoc or {}).get("station_name") or ""
+        created_at = (gdoc or {}).get("created_at")
         bus.emit("gap_created", {"gap_id": res["gap_id"], "query_text": req.query_text,
-                                 "fault_class_guess": res["fault_class_guess"]})
+                                 "fault_class_guess": res["fault_class_guess"],
+                                 "station_name": station_name,
+                                 "created_at": created_at.isoformat() if created_at else None})
         bus.emit("coverage_changed", {"reason": "gap_created"})
         return {"gap_created": True, "gap_id": res["gap_id"],
-                "fault_class_guess": res["fault_class_guess"]}
+                "fault_class_guess": res["fault_class_guess"],
+                "station_name": station_name,
+                "created_at": created_at.isoformat() if created_at else None}
 
     top = res["matches"][0]
     proc = db.procedures.find_one({"_id": top["procedure_id"]}, {"steps": 1}) or {}
@@ -210,17 +219,30 @@ def coverage():
         c = db.fault_classes.count_documents({"station_id": sid, "captured": True})
         by_station[s["name"]] = {"captured": c, "total": t}
 
+    def _station_name(g):
+        nm = g.get("station_name")
+        if not nm and g.get("station_id"):
+            s = db.stations.find_one({"_id": g["station_id"]})
+            nm = s["name"] if s else g["station_id"]
+        return nm or ""
+
+    def _iso(ts):
+        return ts.isoformat() if ts else None
+
     gaps = []
-    # 1) operator_query gaps (someone asked, we couldn't answer) — priority boosted
+    # 1) operator_query gaps (someone asked, we couldn't answer) — priority boosted.
+    #    station_name + created_at let the interview agent say the provenance line.
     for g in db.knowledge_gaps.find({"status": "open"}).sort("priority", -1):
         guess = g.get("fault_class_guess") or {}
         gaps.append({"fault_class": guess.get("fault_name") or g.get("query_text"),
                      "priority": g.get("priority", 100), "origin": "operator_query",
+                     "station_name": _station_name(g), "created_at": _iso(g.get("created_at")),
                      "query_text": g.get("query_text"), "gap_id": str(g["_id"])})
     # 2) taxonomy gaps (uncaptured fault classes) — lower priority
     for f in db.fault_classes.find({"captured": False}).sort("fault_code", 1):
         gaps.append({"fault_class": f["name"], "priority": 10, "origin": "taxonomy",
-                     "station_name": f["station_name"], "fault_code": f["fault_code"]})
+                     "station_name": f["station_name"], "created_at": None,
+                     "fault_code": f["fault_code"]})
 
     return {"captured": captured, "total": total,
             "coverage_pct": round(100.0 * captured / total, 1) if total else 0.0,

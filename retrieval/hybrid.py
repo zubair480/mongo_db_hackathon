@@ -278,6 +278,12 @@ def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
 
 
 def _record_gap(db, req, top_score, guess=None) -> str:
+    # Resolve the station_id to its human display name at creation time so the
+    # interview agent can SAY it ("Someone on Reflow Oven asked about this...").
+    station_name = None
+    if req.get("station_id"):
+        s = db.stations.find_one({"_id": req["station_id"]})
+        station_name = s["name"] if s else req["station_id"]
     doc = {
         # operator_query gaps come from a real operator question the system could
         # not answer -> higher priority than taxonomy gaps (see /coverage).
@@ -290,6 +296,7 @@ def _record_gap(db, req, top_score, guess=None) -> str:
         "equipment_model": req.get("equipment_model"),
         "component_names": req.get("component_names"),
         "station_id": req.get("station_id"),
+        "station_name": station_name,
         "board_rev": req.get("board_rev"),
         "top_score": round(top_score, 6),
         "threshold": GAP_THRESHOLD,
