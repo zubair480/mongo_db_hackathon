@@ -11,6 +11,34 @@ import os
 from pymongo import MongoClient
 from pymongo.database import Database
 
+
+def _load_dotenv() -> None:
+    """Load repo-root .env so the app runs the same from cmd, PowerShell, or bash.
+
+    Accepts both `set KEY=VALUE` (cmd style) and `KEY=VALUE`. Real shell env
+    always wins (setdefault); lines starting with REM / # are ignored.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, ".env")
+    if not os.path.isfile(path):
+        return
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith(("REM", "rem", "#")):
+                continue
+            if line[:4].lower() == "set ":
+                line = line[4:]
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key, val = key.strip(), val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+
+
+_load_dotenv()
+
 DB_NAME = os.getenv("MONGODB_DB", "successor")
 
 # Names are referenced from schema.py / seed.py / hybrid.py — keep in one list.

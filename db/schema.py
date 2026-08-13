@@ -56,11 +56,36 @@ def _existing_search_indexes(coll) -> set[str]:
         )
 
 
+def _wait_index_gone(coll, name, timeout_s=60):
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if name not in {ix["name"] for ix in coll.list_search_indexes()}:
+            return
+        time.sleep(3)
+
+
+def _vector_index_dims(coll) -> int | None:
+    """Return the numDimensions of the existing vector index, or None."""
+    for ix in coll.list_search_indexes():
+        if ix["name"] == VECTOR_INDEX:
+            fields = (ix.get("latestDefinition") or ix.get("definition") or {}).get("fields", [])
+            for f in fields:
+                if f.get("type") == "vector":
+                    return f.get("numDimensions")
+    return None
+
+
 def ensure_vector_index(db):
     coll = db.procedures
     if VECTOR_INDEX in _existing_search_indexes(coll):
-        print(f"  vector index exists: {VECTOR_INDEX}")
-        return
+        dims = _vector_index_dims(coll)
+        if dims == EMBED_DIM:
+            print(f"  vector index exists: {VECTOR_INDEX} (dims={dims})")
+            return
+        # Dimension mismatch (e.g. embedding model changed) -> drop + recreate.
+        print(f"  vector index dims {dims} != {EMBED_DIM}; dropping to recreate")
+        coll.drop_search_index(VECTOR_INDEX)
+        _wait_index_gone(coll, VECTOR_INDEX)
     definition = {
         "fields": [
             {

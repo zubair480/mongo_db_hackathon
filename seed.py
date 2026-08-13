@@ -351,7 +351,7 @@ def main():
                 "board_rev": brev,
                 "engineer": ENGINEER,
                 "symptom": symptom,
-                "symptom_embedding": embed(symptom),
+                "symptom_embedding": embed(symptom, kind="document"),
                 "steps": detail["steps"],
                 "decision_criteria": detail["decision_criteria"],
                 "failure_branch": detail["failure_branch"],
@@ -398,7 +398,7 @@ def main():
     total_faults = sum(len(v) for v in FAULTS.values())
     print("=" * 60)
     print("SEED COMPLETE")
-    print(f"  embeddings          : {'OpenAI' if using_real_embeddings() else 'deterministic offline'}")
+    print(f"  embeddings          : {'Fireworks nomic-embed-text-v1.5' if using_real_embeddings() else 'deterministic offline (hashed)'}")
     print(f"  stations            : {len(station_docs)}")
     print(f"  fault_classes       : {total_faults}")
     print(f"  captured procedures : {captured_count}  (engineer: {ENGINEER})")

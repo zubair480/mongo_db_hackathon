@@ -24,11 +24,12 @@ teammates.
     .venv\Scripts\activate
     pip install -r requirements.txt
 
-    set MONGODB_URI=mongodb+srv://user:pass@cluster.xxxx.mongodb.net/
+    REM put MONGODB_URI and FIREWORKS_API_KEY in .env (see .env.example)
 
-    python db\schema.py      REM indexes FIRST (they take time to build)
+    python -m db.schema      REM indexes FIRST (they take time to build)
     python seed.py           REM taxonomy + procedures + fix history
     uvicorn app:app --reload REM API on http://127.0.0.1:8000
 
-No OpenAI key? Embeddings fall back to a deterministic offline vector so the whole
-demo runs with just an Atlas URI.
+Embeddings use Fireworks (nomic-embed-text-v1.5, OpenAI-compatible) via
+FIREWORKS_API_KEY. No key? They fall back to a deterministic offline vector so the
+demo still runs with just an Atlas URI (semantic quality is reduced).

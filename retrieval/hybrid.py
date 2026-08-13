@@ -27,6 +27,14 @@ VECTOR_INDEX = "procedures_vector"
 SEARCH_INDEX = "procedures_search"
 
 RRF_K = 60                    # standard RRF constant
+TEXT_SCALE = 5.0              # Lucene-score saturation constant for confidence
+# nomic-embed has a high cosine floor (unrelated text ~0.4). Map raw cosine to a
+# calibrated relevance so an irrelevant nearest-neighbour -> ~0 and a true match
+# -> ~1. Tuned empirically against seeded data (see smoke run).
+# Calibrated from seeded data with nomic task prefixes: irrelevant nearest-
+# neighbour cosine ~0.49-0.53, genuine matches ~0.70-0.77.
+VEC_FLOOR = 0.55             # cosine at/below this = irrelevant
+VEC_CEIL = 0.72              # cosine at/above this = strong match
 CANDIDATES_PER_PATH = 20
 RECENCY_HALFLIFE_DAYS = 45.0
 GAP_THRESHOLD = float(os.getenv("SUCCESSOR_GAP_THRESHOLD", "0.15"))
@@ -140,7 +148,7 @@ def _stats_for(db, proc_ids: list[str]) -> dict[str, dict]:
 def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
                     component_names=None, station_id=None, board_rev=None,
                     top_k=5, db=None) -> dict:
-    db = db or get_db()
+    db = db if db is not None else get_db()
     req = {"symptom": symptom, "fault_code": fault_code,
            "equipment_model": equipment_model,
            "component_names": component_names or [],
@@ -182,11 +190,37 @@ def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
 
     stats = _stats_for(db, list(fused.keys()))
 
+    # Absolute relevance signals (for confidence + gap detection). Rank-based RRF
+    # alone can't trip a gap because $vectorSearch always returns SOME neighbor;
+    # we need how-good-is-the-best-hit, not just its ordering. Both signals must
+    # be ABSOLUTE (comparable across queries), not normalized within one query.
+    def _confidence(row) -> float:
+        # text: saturating map of the (unbounded) Lucene score -> [0,1].
+        ts = row["text_score"]
+        text_conf = (1.0 - math.exp(-ts / TEXT_SCALE)) if ts else 0.0
+        # vector: Atlas cosine score is (1+cos)/2 -> recover cosine, then map
+        # through the calibrated [VEC_FLOOR, VEC_CEIL] window to [0,1].
+        vs = row["vector_score"]
+        if vs is None:
+            vector_rel = 0.0
+        else:
+            cos = 2.0 * vs - 1.0
+            vector_rel = max(0.0, min(1.0, (cos - VEC_FLOOR) / (VEC_CEIL - VEC_FLOOR)))
+        return max(text_conf, vector_rel)
+
     matches = []
     for row in fused.values():
-        rerank = row["rrf"] / _RRF_MAX          # normalize to ~[0,1]
+        norm_rrf = row["rrf"] / _RRF_MAX        # rank-fusion ordering, ~[0,1]
         st = stats.get(row["procedure_id"], {"success_rate": 0.5, "recency_decay": 0.5})
-        final = rerank * st["success_rate"] * st["recency_decay"]
+        conf = _confidence(row)
+        # rerank_score = fused RELEVANCE: rank-fusion ordering blended with absolute
+        # match quality, so a single strong semantic hit isn't buried by a mediocre
+        # doc that merely appears in both lists.
+        rerank = 0.5 * norm_rrf + 0.5 * conf
+        # success_rate & recency modulate as tie-breakers (bounded so they never
+        # override relevance): a proven, recent fix edges out an unproven one.
+        final = rerank * (0.6 + 0.4 * st["success_rate"]) * (0.7 + 0.3 * st["recency_decay"])
+        keyword_hits = 0 if row["text_rank"] is None else 1
         matches.append({
             "procedure_id": row["procedure_id"],
             "fault_code": row["fault_code"],
@@ -195,7 +229,10 @@ def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
             "equipment_model": row["equipment_model"],
             "engineer": row["engineer"],
             "symptom": row["symptom"],
+            "success_rate": st["success_rate"],
+            "confidence": round(conf, 4),
             "match_debug": {
+                "keyword_hits": keyword_hits,
                 "text_rank": row["text_rank"],
                 "text_score": row["text_score"],
                 "vector_rank": row["vector_rank"],
@@ -203,6 +240,7 @@ def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
                 "rerank_score": round(rerank, 4),
                 "success_rate": st["success_rate"],
                 "recency_decay": st["recency_decay"],
+                "confidence": round(conf, 4),
                 "final_score": round(final, 6),
             },
         })
@@ -210,11 +248,12 @@ def hybrid_retrieve(symptom, fault_code=None, equipment_model=None,
     matches.sort(key=lambda m: m["match_debug"]["final_score"], reverse=True)
     matches = matches[:top_k]
 
-    top = matches[0]["match_debug"]["final_score"] if matches else 0.0
+    # Gap decision uses ABSOLUTE confidence of the best hit, not fused rank.
+    top_conf = matches[0]["confidence"] if matches else 0.0
     gap_created, gap_id = False, None
-    if top < GAP_THRESHOLD:
+    if top_conf < GAP_THRESHOLD:
         gap_created = True
-        gap_id = _record_gap(db, req, top)
+        gap_id = _record_gap(db, req, top_conf)
 
     return {
         "query": symptom,

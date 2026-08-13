@@ -4,5 +4,5 @@ uvicorn[standard]>=0.30
 pydantic>=2.7
 langgraph>=0.2.20
 langgraph-checkpoint-mongodb>=0.1.0
-# optional: real embeddings if OPENAI_API_KEY is set (offline fallback otherwise)
+# OpenAI-compatible client, used to call Fireworks embeddings (nomic-embed-text-v1.5)
 openai>=1.30
