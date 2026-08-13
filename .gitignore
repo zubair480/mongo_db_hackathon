@@ -7,3 +7,5 @@ env/
 *.log
 .DS_Store
 .rocketride/
+cache_tts/
+*.mp3

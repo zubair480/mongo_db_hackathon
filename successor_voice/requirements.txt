@@ -1,0 +1,6 @@
+openai==1.51.0
+requests==2.32.3
+python-dotenv==1.0.1
+# audio (optional — omit for TEXT_MODE-only runs)
+sounddevice==0.4.7
+numpy==2.1.1
