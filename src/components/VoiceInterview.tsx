@@ -15,6 +15,9 @@ export function VoiceInterview() {
     confirmed,
     started,
     recordingMs,
+    micOn,
+    micError,
+    toggleMic,
     startInterview,
     pauseInterview,
     resumeInterview,
@@ -61,11 +64,14 @@ export function VoiceInterview() {
 
           <div className="rec-bar">
             <div className="rec-ind">
-              <span className={cx("rec-dot", !paused && "on")} />
-              <span>{paused ? "Paused" : "Recording"}</span>
+              <span className={cx("rec-dot", micOn && "on")} />
+              <span>{micOn ? "Mic live" : paused ? "Paused" : "Mic off"}</span>
               <span className="mono rec-time">{formatClock(recordingMs)}</span>
             </div>
             <div className="rec-actions">
+              <button type="button" className="ghost-btn" onClick={toggleMic}>
+                {micOn ? "Stop mic" : "Start mic"}
+              </button>
               <button
                 type="button"
                 className="ghost-btn"
@@ -78,6 +84,8 @@ export function VoiceInterview() {
               </button>
             </div>
           </div>
+
+          {micError ? <p className="mic-error">{micError}</p> : null}
         </>
       )}
 

@@ -1,4 +1,4 @@
-import { ENGINEER } from "./api/fixtures";
+﻿import { ENGINEER } from "./api/fixtures";
 import { api } from "./api/client";
 import { InterviewConsole } from "./components/InterviewConsole";
 import { GetHelp } from "./components/GetHelp";
@@ -14,7 +14,7 @@ export default function App() {
         <div className="brand">
           <div className="brand-mark">Successor</div>
           <div className="brand-sub">
-            {ENGINEER.name} is leaving. Successor is keeping her knowledge.
+            {ENGINEER.name} is leaving. Successor is keeping their knowledge.
           </div>
         </div>
 

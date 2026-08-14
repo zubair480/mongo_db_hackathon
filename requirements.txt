@@ -6,3 +6,4 @@ langgraph>=0.2.20
 langgraph-checkpoint-mongodb>=0.1.0
 # OpenAI-compatible client, used to call Fireworks embeddings (nomic-embed-text-v1.5)
 openai>=1.30
+python-multipart

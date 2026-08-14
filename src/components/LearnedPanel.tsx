@@ -1,3 +1,4 @@
+﻿import { ENGINEER } from "../api/fixtures";
 import { useSuccessor } from "../store";
 import { cx } from "../lib/format";
 
@@ -18,7 +19,7 @@ export function LearnedPanel() {
     <aside className="col col-learn">
       <header className="col-hd">
         <h2>What I'm Learning</h2>
-        <p className="col-sub">Successor turns Mei's answers into useful procedures.</p>
+        <p className="col-sub">Successor turns {ENGINEER.name}'s answers into useful procedures.</p>
       </header>
 
       {steps.length === 0 && !ready ? (
@@ -29,7 +30,7 @@ export function LearnedPanel() {
           <ol className="step-list">
             {steps.map((step, i) => (
               <li key={step.id} className="learned-step">
-                <span className="step-check">✓</span>
+                <span className="step-check">âœ“</span>
                 <div className="learned-step-body">
                   <div className="step-k">Step {i + 1}</div>
                   {editingSteps ? (
@@ -50,7 +51,7 @@ export function LearnedPanel() {
 
       {clarify.length > 0 ? (
         <div className="clarify">
-          <div className="clarify-hd">⚠ Need to clarify</div>
+          <div className="clarify-hd">âš  Need to clarify</div>
           <ul>
             {clarify.map((item) => (
               <li key={item.id}>{item.question}</li>
@@ -61,7 +62,7 @@ export function LearnedPanel() {
 
       {ready ? (
         <div className={cx("capture-box", confirmed && "is-saved")}>
-          <div className="capture-k">✓ Procedure captured</div>
+          <div className="capture-k">âœ“ Procedure captured</div>
           <div className="capture-title">{topicTitle}</div>
           <div className="capture-meta">{steps.length} steps captured.</div>
           {confirmed ? (

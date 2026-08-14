@@ -1,4 +1,4 @@
-import {
+﻿import {
   CAPTURED_NAMES,
   ENGINEER,
   INITIAL_CAPTURED,
@@ -6,7 +6,7 @@ import {
   INTERVIEW_TOPICS,
   PROCEDURES,
   STILL_TO_REVIEW,
-  STUCK_ORDER_ID,
+  DEMO_PROCEDURE_ID,
   TOTAL_PROCEDURES,
   CURRENT_TOPIC_TITLE,
   type ScriptBeat,
@@ -190,7 +190,7 @@ class MockStore {
 
   confirmProcedure(emit = true) {
     if (this.confirmed) return;
-    const found = this.procedures.find((p) => p.id === STUCK_ORDER_ID);
+    const found = this.procedures.find((p) => p.id === DEMO_PROCEDURE_ID);
     if (found) found.captured = true;
     this.confirmed = true;
     this.ready = true;
@@ -218,7 +218,7 @@ class MockStore {
     const step = this.steps.find((s) => s.id === id);
     if (!step) return;
     step.text = text;
-    const proc = this.procedures.find((p) => p.id === STUCK_ORDER_ID);
+    const proc = this.procedures.find((p) => p.id === DEMO_PROCEDURE_ID);
     if (proc) {
       const idx = this.steps.findIndex((s) => s.id === id);
       if (idx >= 0) proc.steps[idx] = text;
@@ -255,7 +255,7 @@ class MockStore {
     if (!q) return { ok: false, reason: "no_match", match: emptyMatch(docs) };
 
     const captured = this.procedures.filter((p) => p.captured);
-    if (/stuck|checkout/.test(q) && !captured.some((p) => p.id === STUCK_ORDER_ID)) {
+    if (/stencil|align|print|paste/.test(q) && !captured.some((p) => p.id === DEMO_PROCEDURE_ID)) {
       return { ok: false, reason: "no_match", match: emptyMatch(docs) };
     }
     const scored = captured.map((procedure) => {
@@ -265,7 +265,7 @@ class MockStore {
       const keywordHit = hits[0] ?? (hay.includes(q) ? q : null);
       const nameOverlap = tokens.length ? hits.length / tokens.length : 0;
       let vector = Math.min(0.99, 0.4 + nameOverlap * 0.5 + (keywordHit ? 0.08 : 0));
-      if (procedure.id === STUCK_ORDER_ID && /stuck|checkout|queue|order/.test(q)) {
+      if (procedure.id === DEMO_PROCEDURE_ID && /stencil|align|print|paste|fiducial/.test(q)) {
         vector = Math.min(0.99, vector + 0.28);
       }
       const rerank = Math.min(0.99, vector * 0.7 + (keywordHit ? 0.2 : 0));

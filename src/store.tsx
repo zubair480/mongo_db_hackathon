@@ -1,13 +1,15 @@
-import {
+﻿import {
   createContext,
   useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { api } from "./api/client";
+import { micSupported, startRecording, type Recorder } from "./lib/recorder";
 import {
   CURRENT_TOPIC_TITLE,
   INITIAL_CAPTURED,
@@ -50,6 +52,9 @@ type Store = {
   editingSteps: boolean;
   editingTranscriptId: string | null;
   recordingMs: number;
+  micOn: boolean;
+  micError: string | null;
+  toggleMic: () => void;
   startInterview: () => void;
   pauseInterview: () => void;
   resumeInterview: () => void;
@@ -98,6 +103,9 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
   const [editingSteps, setEditingSteps] = useState(false);
   const [editingTranscriptId, setEditingTranscriptId] = useState<string | null>(null);
   const [recordingMs, setRecordingMs] = useState(0);
+  const [micOn, setMicOn] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const recorderRef = useRef<Recorder | null>(null);
 
   useEffect(() => {
     const unsub = api.connectStream((event) => {
@@ -106,7 +114,7 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
           setVoice(event.voice);
           setQuestion(event.question);
           setTopicTitle(event.topicTitle);
-          setTranscript(event.transcript);
+          // transcript intentionally NOT hydrated — mic-only, see "transcript" below
           setSteps(event.steps);
           setClarify(event.clarify);
           setReady(event.ready);
@@ -122,7 +130,11 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
           setVoice(event.state);
           return;
         case "transcript":
-          setTranscript((prev) => [...prev, event.line]);
+          // IGNORED ON PURPOSE. The live transcript is a record of what was
+          // actually spoken into the microphone, so the only writer is the
+          // speech-to-text result in startMic() below. Scripted demo lines and
+          // the backend's own transcript echo would both otherwise appear here
+          // as things nobody said.
           return;
         case "question":
           setQuestion(event.text);
@@ -154,7 +166,7 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
           setPaused(false);
           setVoice("paused");
           setStats(event.stats);
-          if (event.stats.capturedNames.includes("Troubleshooting a stuck order")) {
+          if (event.stats.capturedNames.includes(CURRENT_TOPIC_TITLE)) {
             setConfirmed(true);
           }
           return;
@@ -202,14 +214,84 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started, paused, complete]);
 
-  const startInterview = useCallback(() => {
-    // Later: open mic / start ElevenLabs session here, then notify backend.
-    setRecordingMs(0);
-    api.startInterview();
+  /** Append a real, transcribed line to the live transcript. */
+  const appendTranscript = useCallback((speaker: "INT" | "ENG", text: string) => {
+    if (!text) return;
+    setTranscript((prev) => [
+      ...prev,
+      { id: `stt-${Date.now()}-${prev.length}`, speaker, text },
+    ]);
   }, []);
-  const pauseInterview = useCallback(() => api.pauseInterview(), []);
-  const resumeInterview = useCallback(() => api.resumeInterview(), []);
-  const endInterview = useCallback(() => api.endInterview(), []);
+
+  const stopMic = useCallback(() => {
+    recorderRef.current?.stop();
+    recorderRef.current = null;
+    setMicOn(false);
+  }, []);
+
+  /**
+   * Open the mic and transcribe in slices. Each slice goes to the backend,
+   * through ElevenLabs Scribe, and lands in the transcript while the engineer
+   * is still speaking. Errors surface rather than failing silently â€” a mic
+   * that looks live but is dead is the worst outcome on stage.
+   */
+  const startMic = useCallback(async () => {
+    setMicError(null);
+    if (api.useMock) {
+      setMicError("Set VITE_API_BASE and restart the UI â€” transcription needs the backend.");
+      return;
+    }
+    if (!micSupported()) {
+      setMicError("No microphone API in this browser (needs localhost or https).");
+      return;
+    }
+    try {
+      recorderRef.current = await startRecording((blob) => {
+        setVoice("thinking");
+        api
+          .transcribe(blob, "ENG")
+          .then((text) => {
+            appendTranscript("ENG", text);
+            setVoice("listening");
+          })
+          .catch((e) => {
+            setMicError(String(e.message ?? e));
+            setVoice("listening");
+          });
+      }, 5000);
+      setMicOn(true);
+      setVoice("listening");
+    } catch (e: any) {
+      setMicError(e?.name === "NotAllowedError"
+        ? "Microphone permission denied â€” allow it in the browser and try again."
+        : String(e?.message ?? e));
+      setMicOn(false);
+    }
+  }, [appendTranscript]);
+
+  const toggleMic = useCallback(() => {
+    if (micOn) stopMic();
+    else void startMic();
+  }, [micOn, startMic, stopMic]);
+
+  const startInterview = useCallback(() => {
+    setRecordingMs(0);
+    setTranscript([]); // fresh session: only this run's spoken audio appears
+    api.startInterview();
+    void startMic();
+  }, [startMic]);
+  const pauseInterview = useCallback(() => {
+    stopMic();
+    api.pauseInterview();
+  }, [stopMic]);
+  const resumeInterview = useCallback(() => {
+    api.resumeInterview();
+    void startMic();
+  }, [startMic]);
+  const endInterview = useCallback(() => {
+    stopMic();
+    api.endInterview();
+  }, [stopMic]);
   const replayInterview = useCallback(() => {
     setRecordingMs(0);
     setQueryResult(null);
@@ -319,6 +401,9 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
       editingSteps,
       editingTranscriptId,
       recordingMs,
+      micOn,
+      micError,
+      toggleMic,
       startInterview,
       pauseInterview,
       resumeInterview,
@@ -357,6 +442,9 @@ export function SuccessorProvider({ children }: { children: ReactNode }) {
       editingSteps,
       editingTranscriptId,
       recordingMs,
+      micOn,
+      micError,
+      toggleMic,
       startInterview,
       pauseInterview,
       resumeInterview,

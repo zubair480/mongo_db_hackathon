@@ -1,3 +1,4 @@
+﻿import { ENGINEER } from "../api/fixtures";
 import { useSuccessor } from "../store";
 import { cx } from "../lib/format";
 
@@ -8,14 +9,14 @@ export function InterviewPlan() {
     <aside className="col col-plan">
       <header className="col-hd">
         <h2>Interview Plan</h2>
-        <p className="col-sub">Topics Successor wants to learn from Mei.</p>
+        <p className="col-sub">Topics Successor wants to learn from {ENGINEER.name}.</p>
       </header>
 
       <ol className="plan-list">
         {topics.map((topic) => (
           <li key={topic.id} className={cx("plan-item", `is-${topic.status}`)}>
             <span className="plan-mark" aria-hidden>
-              {topic.status === "done" ? "✓" : topic.status === "current" ? "→" : "○"}
+              {topic.status === "done" ? "âœ“" : topic.status === "current" ? "â†’" : "â—‹"}
             </span>
             <span className="plan-name">{topic.name}</span>
           </li>

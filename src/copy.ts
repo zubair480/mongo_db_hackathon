@@ -1,7 +1,8 @@
+import { ENGINEER } from "./api/fixtures";
 import type { Speaker, VoiceState } from "./api/types";
 
 export function speakerLabel(speaker: Speaker): string {
-  return speaker === "ENG" ? "Mei Chen" : "Successor";
+  return speaker === "ENG" ? ENGINEER.name : "Successor";
 }
 
 export function voiceLabel(state: VoiceState): string {

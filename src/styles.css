@@ -800,3 +800,14 @@ button { cursor: pointer; }
   .wave-bar { animation: none !important; }
   .rec-dot.on { animation: none; }
 }
+
+.mic-error {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(220, 60, 60, 0.12);
+  border: 1px solid rgba(220, 60, 60, 0.35);
+  color: #ff9b9b;
+  font-size: 13px;
+  line-height: 1.4;
+}

@@ -1,12 +1,12 @@
-import { useState, type FormEvent } from "react";
-import { SYSTEM } from "../api/fixtures";
+﻿import { useState, type FormEvent } from "react";
+import { DEMO_GAP, ENGINEER, SYSTEM } from "../api/fixtures";
 import { useSuccessor } from "../store";
 import { MatchInspector } from "./MatchInspector";
 import { WipeControl } from "./WipeControl";
 
 export function GetHelp() {
   const { queryResult, lastQuery, busy, runQuery, markStep, memory, confirmed } = useSuccessor();
-  const [q, setQ] = useState("An order is stuck after checkout.");
+  const [q, setQ] = useState(DEMO_GAP.starterQuestion);
   const wiped = memory.state === "wiped";
   const step = queryResult?.step;
   const done = Boolean(step && step.instruction.startsWith("That's the last step"));
@@ -39,7 +39,7 @@ export function GetHelp() {
               id="op-q"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="An order is stuck after checkout."
+              placeholder="The stencil is not lining up correctly."
               autoComplete="off"
               spellCheck={false}
             />
@@ -53,8 +53,8 @@ export function GetHelp() {
           {!queryResult ? (
             <div className="step-idle">
               {confirmed
-                ? "Ask about a stuck order to see what Mei taught Successor."
-                : "After Mei confirms a procedure in the interview, you can ask for it here."}
+                ? `Ask about a line problem to see what ${ENGINEER.name} taught Successor.`
+                : `After ${ENGINEER.name} confirms a procedure in the interview, you can ask for it here.`}
             </div>
           ) : wiped || queryResult.reason === "memory_wiped" ? (
             <div className="step-empty">

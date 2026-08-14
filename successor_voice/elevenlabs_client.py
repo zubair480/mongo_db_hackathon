@@ -80,14 +80,24 @@ def precache_lines(lines, voice_id):
             print(f"[precache] failed for {line[:40]!r}: {e}")
 
 
-def transcribe(audio_bytes: bytes, filename: str = "clip.wav") -> str:
-    """Speech-to-text via ElevenLabs Scribe."""
+def transcribe(audio_bytes: bytes, filename: str = "clip.wav",
+               content_type: str = None) -> str:
+    """Speech-to-text via ElevenLabs Scribe.
+
+    content_type matters: the browser's MediaRecorder produces webm/opus, not
+    wav, and mislabelling it makes Scribe reject the upload.
+    """
+    if content_type is None:
+        ext = os.path.splitext(filename)[1].lower()
+        content_type = {".webm": "audio/webm", ".mp3": "audio/mpeg",
+                        ".m4a": "audio/mp4", ".ogg": "audio/ogg",
+                        ".wav": "audio/wav"}.get(ext, "audio/wav")
     url = f"{_BASE}/speech-to-text"
     r = _session.post(
         url,
         headers=_headers(json_body=False),
         data={"model_id": config.ELEVENLABS_STT_MODEL},
-        files={"file": (filename, audio_bytes, "audio/wav")},
+        files={"file": (filename, audio_bytes, content_type)},
         timeout=config.ELEVENLABS_TIMEOUT,  # hard timeout; caller falls back
     )
     r.raise_for_status()

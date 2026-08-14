@@ -15,7 +15,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import (BackgroundTasks, FastAPI, File, Form, HTTPException,
+                     UploadFile, WebSocket, WebSocketDisconnect)
 from fastapi.middleware.cors import CORSMiddleware
 
 import contract as C
@@ -225,6 +226,31 @@ def coverage():
     return {"captured": captured, "total": total,
             "coverage_pct": round(100.0 * captured / total, 1) if total else 0.0,
             "by_station": by_station, "gaps": gaps}
+
+
+# --------------------------------------------------------------------------- #
+# POST /interview/transcribe — real speech-to-text for the browser mic.
+#
+# The UI records with MediaRecorder and posts the blob here; we run it through
+# ElevenLabs Scribe and hand back text, which the UI appends to the live
+# transcript. This is the only place browser audio meets the voice layer.
+# --------------------------------------------------------------------------- #
+@app.post("/interview/transcribe")
+async def interview_transcribe(file: UploadFile = File(...),
+                               speaker: str = Form("ENG")):
+    audio = await file.read()
+    if not audio:
+        raise HTTPException(status_code=400, detail="empty audio")
+    try:
+        from successor_voice import elevenlabs_client as el
+        text = el.transcribe(audio, filename=file.filename or "clip.webm",
+                             content_type=file.content_type or "audio/webm")
+    except Exception as e:  # noqa: BLE001 — never 500 the interview UI
+        raise HTTPException(status_code=502, detail=f"stt failed: {e}")
+
+    if text:
+        bus.emit("transcript", {"speaker": speaker, "text": text})
+    return {"text": text, "speaker": speaker, "bytes": len(audio)}
 
 
 # --------------------------------------------------------------------------- #
